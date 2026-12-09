@@ -1265,7 +1265,8 @@ function renderRun(){
     const n=Math.min(p.doneLocations.length+1,p.totalLocations);
     $('runBar').classList.remove('indet');
     $('runFill').style.width=(p.reviewsDone/p.reviewsTotal*100)+'%';
-    $('runText').textContent=cancelling?'Stopping after the current review…':'Checking '+(p.location||'reviews with no location');
+    $('runText').textContent=p.confirming?'Checking '+p.confirming.toLocaleString()+' possible removal'+(p.confirming===1?'':'s')+' a second time…'
+      :cancelling?'Stopping after the current review…':'Checking '+(p.location||'reviews with no location');
     $('runCount').textContent='Location '+n+' of '+p.totalLocations+'  ·  '+p.reviewsDone.toLocaleString()+' of '+p.reviewsTotal.toLocaleString()+' reviews'
       +(p.syncedMinutesAgo==null?'':'  ·  Asana sync from '+(p.syncedMinutesAgo<1?'under a minute':p.syncedMinutesAgo+' min')+' ago');
     setBtn(btn,'Running · '+n+' of '+p.totalLocations,true);
@@ -1992,7 +1993,7 @@ function route(){
 }
 window.addEventListener('hashchange',route);
 
-async function refresh(){await loadMonths();await Promise.all([loadSummary(),loadStatus(),loadLocations(),loadActivity(),loadFailed()])}
+async function refresh(){await loadMonths().catch(()=>{});await Promise.all([loadSummary(),loadStatus(),loadLocations(),loadActivity(),loadFailed()])}
 route();
 refresh().catch(e=>{$('schedule').textContent='Failed to load: '+e.message});
 setInterval(refresh,60000);

@@ -314,14 +314,18 @@ export function createApp(opts: {
     api(async () => {
       if (!opts.monthRunner) return [];
       const { client, asanaSettings } = opts.monthRunner;
-      workspaceGid ??= await client.projectWorkspace(asanaSettings.projectGid);
-      const [managed, legacy, known, stored, failed] = await Promise.all([
-        client.searchProjects(workspaceGid, "Managed Disputes"),
-        client.searchProjects(workspaceGid, LEGACY_QUERY),
-        opts.repo.listAsanaProjects(),
-        opts.repo.distinctProjects(),
-        opts.repo.failedCheckCounts(),
-      ]);
+      const [known, stored, failed] = await Promise.all([opts.repo.listAsanaProjects(), opts.repo.distinctProjects(), opts.repo.failedCheckCounts()]);
+      // If Asana can't be reached (outage, rate limit, token), still list the months already stored
+      // instead of failing the whole dashboard.
+      let managed: Awaited<ReturnType<typeof client.searchProjects>> = [];
+      let legacy: typeof managed = [];
+      try {
+        workspaceGid ??= await client.projectWorkspace(asanaSettings.projectGid);
+        [managed, legacy] = await Promise.all([client.searchProjects(workspaceGid, "Managed Disputes"), client.searchProjects(workspaceGid, LEGACY_QUERY)]);
+      } catch (e) {
+        logger.error({ err: (e as Error).message }, "could not list months from Asana; showing stored months");
+        managed = known.map((k) => ({ gid: k.project_gid, name: k.display_name, archived: false }));
+      }
       const failedByGid = new Map(failed.map((x) => [x.projectGid, x.count]));
       // Only months with an unfinished check cost a read of their reviews.
       const unfinished = new Map(
