@@ -20,6 +20,11 @@ export class FallbackChecker implements ReviewChecker {
     private names: { primary: string; fallback: string },
   ) {}
 
+  /** In parallel only when both sources can be: the fallback may be called for any review. */
+  get concurrency(): number {
+    return Math.min(this.primary.concurrency ?? 1, this.fallback.concurrency ?? 1);
+  }
+
   /** Only the primary is prepared: the fallback is paid per use and may never be needed. */
   async prepare(reviews: ReviewToCheck[]): Promise<void> {
     await this.primary.prepare?.(reviews);

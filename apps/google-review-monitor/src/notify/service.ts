@@ -36,6 +36,27 @@ export async function notifyPending(
 }
 
 /**
+ * Sends the removals a crash or restart left unsent (found and recorded, but the app stopped
+ * before the alert went out, or the send failed). Called when the app starts. Never throws.
+ */
+export async function sendLeftoverRemovals(
+  repo: ReviewRepo,
+  notifier: Notifier,
+  opts: { stopCheckingAfterNotify: boolean },
+): Promise<NotifySummary> {
+  try {
+    const n = await notifyPending(repo, notifier, opts);
+    const reviews = (k: number) => `${k} removed review${k === 1 ? "" : "s"}`;
+    if (n.sent) await repo.addAudit({ actor: "system", action: "notify.leftover", summary: `App started and sent the removal alert for ${reviews(n.sent)} that a crash or restart had left unsent` });
+    if (n.failed) await repo.addAudit({ actor: "system", action: "notify.leftover_failed", summary: `App started but could not send the removal alert for ${reviews(n.failed)}; it will be tried again by the next check` });
+    return n;
+  } catch (e) {
+    logger.error({ err: (e as Error).message }, "sending leftover removals failed");
+    return { pending: 0, sent: 0, failed: 0 };
+  }
+}
+
+/**
  * After the leads have the full alert, each agent gets the part they worked on. Not retried:
  * the alert already counts as sent, so a retry would send the leads a duplicate.
  * Each outcome goes to the audit log, so a missed agent can be seen there.
