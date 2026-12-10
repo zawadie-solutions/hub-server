@@ -73,7 +73,7 @@ export const config = {
       .filter(Boolean),
   }),
   /** Scrape mode: the review scraper API on Vercel (a separate project). */
-  scrape: (): ScrapeOptions => ({ apiUrl: required("SCRAPE_API_URL"), secret: required("SCRAPE_API_SECRET") }),
+  scrape: (): ScrapeOptions => ({ apiUrl: required("SCRAPE_API_URL"), secret: required("SCRAPE_API_SECRET"), concurrency: int(env.SCRAPE_CONCURRENCY, 5) }),
   /** Slack DM is used instead of email when a bot token is configured. */
   slackEnabled: Boolean(env.SLACK_BOT_TOKEN),
   slack: () => ({

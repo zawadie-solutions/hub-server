@@ -34,7 +34,7 @@ export async function prepareChecker(checker: ReviewChecker, rows: ReviewRow[]):
 }
 
 /** Run the checker without ever letting an exception turn into anything but UNKNOWN. */
-async function safeCheck(checker: ReviewChecker, row: ReviewRow): Promise<CheckResult> {
+export async function safeCheck(checker: ReviewChecker, row: ReviewRow): Promise<CheckResult> {
   try {
     return await checker.checkReview(toCheck(row));
   } catch (e) {
@@ -53,7 +53,12 @@ export async function checkWithConfirmation(
   const first = await safeCheck(deps.checker, row);
   if (first.status !== "REVIEW_REMOVED") return first;
   await sleep(deps.removalRecheckDelayMs);
-  const second = await safeCheck(deps.checker, row);
+  return confirmRemoval(deps.checker, row);
+}
+
+/** The second check of a review the first check found removed: only REMOVED again confirms it. */
+export async function confirmRemoval(checker: ReviewChecker, row: ReviewRow): Promise<CheckResult> {
+  const second = await safeCheck(checker, row);
   if (second.status === "REVIEW_REMOVED") return second;
   if (second.status === "REVIEW_EXISTS") return second;
   return { status: "UNKNOWN", reason: `removal not confirmed: ${second.reason}` };

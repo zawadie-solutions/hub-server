@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AsanaClient } from "../src/asana/client";
 import { syncAsana } from "../src/asana/sync";
-import { type RunProgress, runMonthCheck, selectForRun } from "../src/monitor/runMonth";
+import { inParallel, type RunProgress, runMonthCheck, selectForRun } from "../src/monitor/runMonth";
 import { buildRemovalMessage } from "../src/notify/message";
+import { sendLeftoverRemovals } from "../src/notify/service";
 import { workedOnBy } from "../src/types";
+import type { CheckResult, ReviewChecker } from "../src/types";
 import { fakeAsana, fakeChecker, fakeNotifier, makeRepo, settings } from "./helpers";
 
 const EXISTS = { status: "REVIEW_EXISTS" } as const;
@@ -51,10 +53,11 @@ describe("runMonthCheck progress and cancel", () => {
   });
 
   it("cancel stops before the next review, keeps what was checked, does not retire, but still notifies what it found", async () => {
-    let seen = 0;
+    const checker = fakeChecker(REMOVED);
     const { repo, notifier, result } = await run({
-      checker: fakeChecker(REMOVED),
-      isCancelled: () => seen++ >= 1, // allow one review, then cancel
+      checker,
+      // The Asana sync polls this too, so go by the checker: once one review has been checked, cancel.
+      isCancelled: () => checker.calls > 0,
     });
     expect(result).toMatchObject({ checked: 1, removed: 1, cancelled: true, notified: true });
     expect(notifier.send).toHaveBeenCalledTimes(1);
@@ -76,6 +79,139 @@ describe("runMonthCheck progress and cancel", () => {
     const { notifier, result } = await run({ isCancelled: () => true });
     expect(result).toMatchObject({ checked: 0, cancelled: true, notified: false });
     expect(notifier.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("checking faster: several at once, removals confirmed together", () => {
+  /** A checker that answers per review link, takes `ms` per call, and records the most calls running at once. */
+  function slowChecker(answer: (url: string, call: number) => CheckResult, ms: number, concurrency?: number) {
+    const c = {
+      concurrency,
+      calls: 0,
+      running: 0,
+      most: 0,
+      async checkReview(r: { googleReviewUrl: string }) {
+        const call = ++c.calls;
+        c.running++;
+        c.most = Math.max(c.most, c.running);
+        await new Promise((res) => setTimeout(res, ms));
+        c.running--;
+        return answer(r.googleReviewUrl, call);
+      },
+    };
+    return c as ReviewChecker & typeof c;
+  }
+
+  it("inParallel never runs more than n at once, does every item, and stops taking new ones on stop", async () => {
+    let running = 0;
+    let most = 0;
+    const done: number[] = [];
+    await inParallel([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      running++;
+      most = Math.max(most, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      done.push(n);
+    });
+    expect(most).toBe(3);
+    expect(done.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+
+    const started: number[] = [];
+    await inParallel([1, 2, 3, 4], 1, async (n) => void started.push(n), () => started.length >= 2);
+    expect(started).toEqual([1, 2]);
+    await expect(inParallel([1, 2], 2, async (n) => { if (n === 2) throw new Error("boom"); })).rejects.toThrow("boom");
+  });
+
+  it("a source that allows it is checked several reviews at a time, with the same results", async () => {
+    const checker = slowChecker(() => EXISTS, 20, 3);
+    const { result, repo } = await run({ checker });
+    expect(checker.most).toBe(3);
+    expect(result).toMatchObject({ checked: 3, removed: 0, unknown: 0 });
+    expect((await repo.all()).every((r) => r.status === "REVIEW_EXISTS")).toBe(true);
+  });
+
+  it("a source that does not say is still checked one at a time", async () => {
+    const checker = slowChecker(() => EXISTS, 5);
+    await run({ checker });
+    expect(checker.most).toBe(1);
+  });
+
+  it("possible removals wait once together, not once each, and only a second REMOVED confirms one", async () => {
+    // abc1 removed both times; abc2 removed then back; abc3 always there.
+    const checker = slowChecker((url, call) => (url.endsWith("abc1") || (url.endsWith("abc2") && call <= 3) ? REMOVED : EXISTS), 1);
+    const states: RunProgress[] = [];
+    let confirmingAt = 0;
+    const { result, repo, notifier } = await run({ checker, removalRecheckDelayMs: 1000, onState: (p) => { states.push(p); if (p.confirming && !confirmingAt) confirmingAt = Date.now(); } });
+    const waited = Date.now() - confirmingAt;
+    expect(waited).toBeGreaterThanOrEqual(900);
+    expect(waited).toBeLessThan(1900); // one wait, not two
+    expect(checker.calls).toBe(5); // three first checks, two second checks
+    expect(result).toMatchObject({ checked: 3, removed: 1 });
+    const by = new Map((await repo.all()).map((r) => [r.google_review_url.slice(-4), r.status]));
+    expect([by.get("abc1"), by.get("abc2"), by.get("abc3")]).toEqual(["REVIEW_REMOVED", "REVIEW_EXISTS", "REVIEW_EXISTS"]);
+    expect(notifier.send).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)).toMatchObject({ confirming: 2, reviewsDone: 3 });
+  });
+});
+
+describe("removal alerts survive a crash", () => {
+  it("a run that crashes part-way still sends the removals it had found, then reports the error", async () => {
+    const { repo } = await makeRepo();
+    const record = repo.recordCheck.bind(repo);
+    let n = 0;
+    repo.recordCheck = async (...a: Parameters<typeof record>) => {
+      if (++n === 2) throw new Error("database went away");
+      return record(...a);
+    };
+    const notifier = fakeNotifier();
+    await expect(
+      runMonthCheck({ projectGid: "p1", client: tree, asanaSettings: settings, repo, checker: fakeChecker(REMOVED), notifier, checkDelayMs: 0, removalRecheckDelayMs: 0, retireAfterRun: true }),
+    ).rejects.toThrow("database went away");
+    expect(notifier.send).toHaveBeenCalledTimes(1);
+    const removed = (await repo.all()).filter((r) => r.status === "REVIEW_REMOVED");
+    expect(removed.length).toBe(1);
+    expect(removed[0].notification_sent).toBeTruthy();
+    expect((await repo.all()).filter((r) => r.status !== "REVIEW_REMOVED").every((r) => r.monitoring_active)).toBe(true); // a crashed run does not retire
+  });
+
+  it("a crash where the alert cannot be sent either keeps the removal pending and reports the original error", async () => {
+    const { repo } = await makeRepo();
+    const record = repo.recordCheck.bind(repo);
+    let n = 0;
+    repo.recordCheck = async (...a: Parameters<typeof record>) => {
+      if (++n === 2) throw new Error("database went away");
+      return record(...a);
+    };
+    const notifier = fakeNotifier(99);
+    await expect(
+      runMonthCheck({ projectGid: "p1", client: tree, asanaSettings: settings, repo, checker: fakeChecker(REMOVED), notifier, checkDelayMs: 0, removalRecheckDelayMs: 0, retireAfterRun: true }),
+    ).rejects.toThrow("database went away");
+    expect((await repo.pendingNotifications()).length).toBe(1);
+  });
+
+  it("a removal left unsent by an earlier crash goes out with the next run, even one that checks nothing new", async () => {
+    const { repo, notifier } = await run({ checker: fakeChecker(REMOVED), notifier: null });
+    expect((await repo.pendingNotifications()).length).toBe(3);
+    const next = fakeNotifier();
+    const result = await runMonthCheck({ projectGid: "p1", client: tree, asanaSettings: settings, repo, checker: fakeChecker(EXISTS), notifier: next, checkDelayMs: 0, removalRecheckDelayMs: 0, retireAfterRun: false, useStored: true, only: () => false });
+    expect(result).toMatchObject({ removed: 0, notified: true });
+    expect(next.send).toHaveBeenCalledTimes(1);
+    expect(notifier.send).not.toHaveBeenCalled();
+    expect((await repo.pendingNotifications()).length).toBe(0);
+  });
+
+  it("when the app starts, removals left unsent are sent and logged; a failed send stays pending", async () => {
+    const { repo } = await run({ checker: fakeChecker(REMOVED), notifier: null });
+    const down = fakeNotifier(99);
+    expect(await sendLeftoverRemovals(repo, down, { stopCheckingAfterNotify: true })).toMatchObject({ sent: 0, failed: 3 });
+    expect((await repo.pendingNotifications()).length).toBe(3);
+
+    const up = fakeNotifier();
+    expect(await sendLeftoverRemovals(repo, up, { stopCheckingAfterNotify: true })).toMatchObject({ sent: 3, failed: 0 });
+    expect(up.send).toHaveBeenCalledTimes(1);
+    expect((await repo.pendingNotifications()).length).toBe(0);
+    expect(await sendLeftoverRemovals(repo, up, { stopCheckingAfterNotify: true })).toMatchObject({ sent: 0 });
+    expect(up.send).toHaveBeenCalledTimes(1);
   });
 });
 

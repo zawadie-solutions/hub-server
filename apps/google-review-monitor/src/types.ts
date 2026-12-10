@@ -25,6 +25,11 @@ export interface ReviewChecker {
    * every place up front. Must not throw; `checkReview` has to work without it.
    */
   prepare?(reviews: ReviewToCheck[]): Promise<void>;
+  /**
+   * Optional: how many reviews a month run may check at the same time. Default 1. Only a source
+   * that is safe and worth calling in parallel (the scraper API) sets more.
+   */
+  readonly concurrency?: number;
 }
 
 /** A review task discovered in Asana. */
