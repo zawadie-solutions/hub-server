@@ -18,6 +18,7 @@ const admins = require('../data/admins');
 const mondayService = require('../services/mondayService');
 const mondayAuth = require('../services/mondayAuth');
 const { askAboutAssignment } = require('../services/openaiService');
+const { aiRateLimit } = require('../services/chatGuard');
 const { mondayUpdateText } = require('../services/statements');
 
 const router = express.Router();
@@ -285,7 +286,7 @@ const AI_UNAVAILABLE = 'Ombeni couldn\'t check this just now. Try again in a min
 // Explain it back: the person says in their own words what they'll deliver,
 // and Ombeni points out anything missed or different from what was asked.
 // When nothing is, that counts as "Got it".
-router.post('/:id/explain', async (req, res) => {
+router.post('/:id/explain', aiRateLimit, async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;
@@ -308,7 +309,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 
 // Check my work: a draft (file or pasted text) or a description of what they
 // did, checked against every requirement before it's delivered. Only the
 // result is kept, never the work itself.
-router.post('/:id/check', upload.single('file'), async (req, res) => {
+router.post('/:id/check', aiRateLimit, upload.single('file'), async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;
@@ -340,7 +341,7 @@ router.post('/:id/check', upload.single('file'), async (req, res) => {
   }
 });
 
-router.post('/:id/ask', async (req, res) => {
+router.post('/:id/ask', aiRateLimit, async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;

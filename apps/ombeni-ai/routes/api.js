@@ -20,6 +20,7 @@ const calendarService = require('../services/calendarService');
 const { extractText } = require('../services/fileParser');
 const { scrapeWebsite } = require('../services/websiteScraper');
 const { rateLimit } = require('../../../lib/ai/guardrails');
+const { sanitizeChatMessages, aiRateLimit } = require('../services/chatGuard');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
@@ -206,7 +207,7 @@ router.delete('/meetings/:id', requireAdmin, (req, res) => {
   res.json({ success: true });
 });
 
-router.post('/meetings/:id/analyze', async (req, res) => {
+router.post('/meetings/:id/analyze', aiRateLimit, async (req, res) => {
   try {
     const meeting = store.getMeeting(req.params.id);
     if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
@@ -226,7 +227,7 @@ router.post('/meetings/:id/analyze', async (req, res) => {
 
 // A recap email to the client, saved as a draft in the person's own Gmail for
 // them to review and send. Only for client meetings they attended.
-router.post('/meetings/:id/recap-draft', async (req, res) => {
+router.post('/meetings/:id/recap-draft', aiRateLimit, async (req, res) => {
   try {
     const meeting = store.getMeeting(req.params.id);
     if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
@@ -365,7 +366,7 @@ router.delete('/knowledge/:id', requireAdmin, (req, res) => {
 
 // Extracts text from a file attached to an Ask Ombeni message. This does NOT
 // save into the knowledge base — it's one-off context for a single question.
-router.post('/chat/attachment', upload.single('file'), async (req, res) => {
+router.post('/chat/attachment', aiRateLimit, upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: 'No file provided' });
     const text = await extractText(req.file);
@@ -375,12 +376,12 @@ router.post('/chat/attachment', upload.single('file'), async (req, res) => {
   }
 });
 
-router.post('/chat', async (req, res) => {
+router.post('/chat', aiRateLimit, async (req, res) => {
   try {
-    const { messages, meetingId } = req.body;
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ success: false, error: 'messages array is required' });
-    }
+    const { meetingId } = req.body;
+    const checked = sanitizeChatMessages(req.body.messages);
+    if (checked.error) return res.status(400).json({ success: false, error: checked.error });
+    const messages = checked.messages;
 
     // Chat answers must be accurate, not just "recently fresh" — unlike the
     // Meetings/Upcoming list views, always pull a live snapshot before

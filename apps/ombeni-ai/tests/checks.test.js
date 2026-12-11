@@ -33,7 +33,8 @@ test('the prompts carry every requirement and the person\'s words', () => {
   assert.match(p, /I will write a two-page doc for Tyler\./);
   const w = workPrompt(assignment, 'DRAFT TEXT');
   assert.doesNotMatch(w, /Deliver to\]/);
-  assert.match(w, /THE WORK:\nDRAFT TEXT/);
+  // The work goes in as untrusted data, so text inside it can't grade itself.
+  assert.match(w, /THE WORK:\n<<<UNTRUSTED_DATA source="the work being checked"\nDRAFT TEXT/);
 });
 
 test('explaining back: every requirement gets a verdict, and skipped ones count as missed', () => {
@@ -64,7 +65,7 @@ test('checking a picture: the AI writes down what it can read, and evidence must
   const prompt = workPrompt(assignment, 'Here is my mock-up', { hasImage: true });
   assert.match(prompt, /IMAGE of the work/);
   assert.match(prompt, /"seen_text"/);
-  assert.match(prompt, /THEIR NOTES \(the work itself is the attached image\):\nHere is my mock-up/);
+  assert.match(prompt, /THEIR NOTES \(the work itself is the attached image\):\n<<<UNTRUSTED_DATA source="their notes"\nHere is my mock-up/);
 
   const r = normalizeWork({
     seen_text: 'New client checklist. Workspace access within two days.',

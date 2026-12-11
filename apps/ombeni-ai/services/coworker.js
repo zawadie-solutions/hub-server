@@ -4,7 +4,6 @@
 //
 // Privacy: everything sent to a person is built only from their own calendar,
 // the recorded meetings they attended, and their own work.
-const OpenAI = require('openai');
 const env = require('../config/env');
 const people = require('../data/people');
 const store = require('../data/store');
@@ -14,8 +13,7 @@ const slackService = require('./slackService');
 const plan = require('./coworkerPlan');
 
 const MODEL = 'gpt-4o';
-let openai = null;
-const client = () => (openai = openai || new OpenAI({ apiKey: env.OPENAI_API_KEY }));
+const client = () => require('./aiClient').openai();
 
 const link = (hash) => `${env.APP_URL.endsWith('/') ? env.APP_URL : `${env.APP_URL}/`}#${hash}`;
 const meetingsAttendedBy = (email) => store.getMeetings().filter(m => (m.participants || []).length && store.isAuthorizedForMeeting(m, email));
