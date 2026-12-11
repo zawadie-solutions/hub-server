@@ -416,8 +416,55 @@ router.get('/system-instructions', requireAdmin, (req, res) => {
 });
 
 router.put('/system-instructions', requireAdmin, (req, res) => {
-  const data = systemInstructions.set(req.body.body || '', req.appSession.user.name);
-  store.logActivity({ user: req.appSession.user.name, action: 'Updated Ombeni AI system instructions', source: 'Settings' });
+  try {
+    // Where the text came from: typed in, or read from an uploaded file (the name only).
+    const fromFile = typeof req.body.sourceFile === 'string' ? req.body.sourceFile.slice(0, 200) : '';
+    const source = fromFile ? `Uploaded file: ${fromFile}` : 'Typed in Settings';
+    const data = systemInstructions.set(req.body.body || '', req.appSession.user.name, source);
+    store.logActivity({ user: req.appSession.user.name, action: `Updated Ombeni AI system instructions (${source})`, source: 'Settings' });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// Reads the text out of an uploaded PDF or Word file so an admin can check it
+// before saving it as the instructions. Nothing is saved here.
+const instructionsUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+router.post('/system-instructions/extract', requireAdmin, (req, res, next) => {
+  instructionsUpload.single('file')(req, res, (err) => {
+    if (err) {
+      const msg = err.code === 'LIMIT_FILE_SIZE' ? 'That file is over 5 MB' : err.message;
+      return res.status(400).json({ success: false, error: msg });
+    }
+    next();
+  });
+}, async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: 'No file provided' });
+    const ext = (req.file.originalname.match(/\.[^.]+$/) || [''])[0].toLowerCase();
+    if (ext !== '.pdf' && ext !== '.docx') {
+      return res.status(400).json({ success: false, error: 'Upload a PDF or Word (.docx) file' });
+    }
+    const text = await extractText(req.file);
+    if (!text) return res.status(400).json({ success: false, error: 'No text could be read from that file. Is it a scanned image?' });
+    if (text.length > systemInstructions.MAX_LENGTH) {
+      return res.status(400).json({ success: false, error: `That file has ${text.length.toLocaleString()} characters of text; instructions are limited to ${systemInstructions.MAX_LENGTH.toLocaleString()}` });
+    }
+    res.json({ success: true, data: { filename: req.file.originalname, text } });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+router.get('/system-instructions/history', requireAdmin, (req, res) => {
+  res.json({ success: true, data: systemInstructions.history() });
+});
+
+router.post('/system-instructions/restore/:id', requireAdmin, (req, res) => {
+  const data = systemInstructions.restore(req.params.id, req.appSession.user.name);
+  if (!data) return res.status(404).json({ success: false, error: 'That version is no longer kept' });
+  store.logActivity({ user: req.appSession.user.name, action: 'Restored an earlier version of the Ombeni AI system instructions', source: 'Settings' });
   res.json({ success: true, data });
 });
 

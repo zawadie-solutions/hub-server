@@ -1666,7 +1666,9 @@ async function refreshSettings() {
     section.hidden = false;
     const { data: instructions } = await api('/system-instructions');
     document.getElementById('systemInstructionsInput').value = instructions.body || '';
+    instructionsSourceFile = '';
     updateSystemInstructionsMeta(instructions);
+    await refreshInstructionsHistory();
   } else {
     section.hidden = true;
   }
@@ -1719,8 +1721,71 @@ document.getElementById('addAdminForm').addEventListener('submit', async (e) => 
 function updateSystemInstructionsMeta(instructions) {
   const el = document.getElementById('systemInstructionsMeta');
   el.textContent = instructions.updatedAt
-    ? `Last updated ${new Date(instructions.updatedAt).toLocaleString()} by ${instructions.updatedBy || 'unknown'}`
+    ? `Last updated ${new Date(instructions.updatedAt).toLocaleString()} by ${instructions.updatedBy || 'unknown'}${instructions.source ? ` · ${instructions.source}` : ''}`
     : 'Not set yet — Ombeni AI is using its default behavior only.';
+}
+
+// Name of the file the instructions box was last filled from, until it's saved or edited by hand.
+let instructionsSourceFile = '';
+
+document.getElementById('uploadSystemInstructionsBtn').addEventListener('click', () => {
+  document.getElementById('systemInstructionsFile').click();
+});
+
+document.getElementById('systemInstructionsFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const note = document.getElementById('systemInstructionsFileNote');
+  const box = document.getElementById('systemInstructionsInput');
+  if (box.value.trim() && !confirm(`Replace the text in the box with the text from "${file.name}"? Nothing is saved until you click Save instructions.`)) return;
+  note.textContent = `Reading ${file.name}…`;
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    const { data } = await api('/system-instructions/extract', { method: 'POST', body: form });
+    box.value = data.text;
+    instructionsSourceFile = data.filename;
+    note.textContent = `Loaded from ${data.filename}. Check the text below, then click Save instructions.`;
+  } catch (err) {
+    note.textContent = `Couldn't read that file: ${err.message}`;
+  }
+});
+
+document.getElementById('systemInstructionsInput').addEventListener('input', () => {
+  if (instructionsSourceFile) instructionsSourceFile = `${instructionsSourceFile.replace(/ \(edited\)$/, '')} (edited)`;
+});
+
+async function refreshInstructionsHistory() {
+  const list = document.getElementById('systemInstructionsHistoryList');
+  const { data } = await api('/system-instructions/history');
+  if (!data.length) {
+    list.innerHTML = '<div class="muted" style="font-size:12px;">No earlier versions yet.</div>';
+    return;
+  }
+  list.innerHTML = data.map(v => `
+    <div class="card" style="padding:10px 14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <span style="font-size:12.5px;">${v.savedAt ? escapeHtml(new Date(v.savedAt).toLocaleString()) : 'Unknown date'} · ${escapeHtml(v.savedBy || 'unknown')}${v.source ? ` · <span class="muted">${escapeHtml(v.source)}</span>` : ''}</span>
+        <button class="btn btn-ghost btn-sm" data-restore-instructions="${escapeHtml(v.id)}">Restore</button>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:4px;white-space:pre-wrap;max-height:60px;overflow:hidden;">${escapeHtml((v.body || '(empty)').slice(0, 300))}</div>
+    </div>
+  `).join('');
+  list.querySelectorAll('[data-restore-instructions]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Make this version the current instructions? The current version will be kept in this list.')) return;
+      try {
+        const { data: restored } = await api(`/system-instructions/restore/${encodeURIComponent(btn.dataset.restoreInstructions)}`, { method: 'POST' });
+        document.getElementById('systemInstructionsInput').value = restored.body || '';
+        instructionsSourceFile = '';
+        updateSystemInstructionsMeta(restored);
+        await refreshInstructionsHistory();
+      } catch (err) {
+        alert(`Couldn't restore: ${err.message}`);
+      }
+    });
+  });
 }
 
 document.getElementById('saveSystemInstructionsBtn').addEventListener('click', async (e) => {
@@ -1728,8 +1793,11 @@ document.getElementById('saveSystemInstructionsBtn').addEventListener('click', a
   e.target.disabled = true;
   e.target.textContent = 'Saving…';
   try {
-    const { data } = await api('/system-instructions', { method: 'PUT', body: JSON.stringify({ body }) });
+    const { data } = await api('/system-instructions', { method: 'PUT', body: JSON.stringify({ body, sourceFile: instructionsSourceFile }) });
+    instructionsSourceFile = '';
+    document.getElementById('systemInstructionsFileNote').textContent = 'Saved. Type below, or upload a file to replace the text.';
     updateSystemInstructionsMeta(data);
+    await refreshInstructionsHistory();
   } catch (err) {
     alert(`Couldn't save: ${err.message}`);
   }
