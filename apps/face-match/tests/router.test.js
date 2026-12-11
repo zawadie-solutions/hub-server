@@ -51,7 +51,7 @@ let base;
 
 beforeAll(async () => {
   const app = express();
-  app.use('/face-match', createRouter({ manager, settings, requestLog: (e) => logged.push(e) }));
+  app.use('/face-match', createRouter({ manager, settings, requestLog: (e) => logged.push(e), matchesPerMinute: 1000 }));
   await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
   base = `http://127.0.0.1:${server.address().port}/face-match`;
 });
@@ -197,6 +197,8 @@ describe('POST /match', () => {
     expect(logged[0]).toHaveProperty('elapsed_ms');
     expect(logged[0]).toHaveProperty('request_id');
     expect(JSON.stringify(logged[0])).not.toContain('embedding');
+    // File names are often a person's name, so they stay out of the log.
+    expect(JSON.stringify(logged[0])).not.toContain('filename');
   });
 
   it('is never cached', async () => {

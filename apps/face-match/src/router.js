@@ -13,6 +13,12 @@ const multer = require("multer");
 const { decodeImage } = require("./imaging");
 const { selectFace, matchReference } = require("./matching");
 const { validateThreshold } = require("./config");
+// Hub AI governance (Zawadie AI Governance Framework, sections 8 and 9): photos of
+// faces are biometric personal data, so matching is rate-limited per person and
+// each run is recorded in the AI audit log as counts only (no photos, names,
+// file names or scores).
+const { rateLimit } = require("../../../lib/ai/guardrails");
+const audit = require("../../../lib/ai/audit");
 
 const STATIC_DIR = path.join(__dirname, "..", "static");
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -87,7 +93,7 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
  * @param {object} opts.settings from loadSettings()
  * @param {(entry: object) => void} [opts.requestLog] receives one metadata-only entry per /match
  */
-function createRouter({ manager, settings, requestLog = () => {} }) {
+function createRouter({ manager, settings, requestLog = () => {}, matchesPerMinute = 20 }) {
   const router = express.Router();
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -123,8 +129,16 @@ function createRouter({ manager, settings, requestLog = () => {} }) {
     });
   });
 
+  const matchLimit = rateLimit({
+    windowMs: 60_000,
+    max: matchesPerMinute,
+    message: "Too many face checks in a minute. Please wait and try again.",
+    respond: (res, retry, detail) => res.status(429).json({ detail }), // this API's error shape
+  });
+
   router.post(
     "/match",
+    matchLimit,
     (req, res, next) => {
       if (!req.is("multipart/form-data")) {
         return next(new BadRequest("Send multipart/form-data with 'reference' and 'candidates' files"));
@@ -177,13 +191,23 @@ function createRouter({ manager, settings, requestLog = () => {} }) {
       for (let i = 0; i < candidates.length; i++) analyzed.push(await analyze(candidates[i], picks.get(i) ?? null));
 
       const body = reportJson(matchReference(ref, analyzed, threshold, settings.possibleThreshold));
-      // Metadata only (FR5): no pixels and no embeddings ever reach the log.
+      // Metadata only (FR5): no pixels and no embeddings ever reach the log. File names
+      // are left out too: they are often a person's name.
+      const withoutNames = (img) => {
+        const { filename, ...rest } = img || {};
+        return rest;
+      };
       requestLog({
         request_id: crypto.randomUUID().replaceAll("-", ""),
         timestamp: new Date().toISOString(),
         elapsed_ms: round(performance.now() - started, 1),
         ...body,
+        reference: withoutNames(body.reference),
+        results: body.results.map(withoutNames),
       });
+      const verdicts = {};
+      for (const r of body.results) verdicts[r.verdict || "not_scored"] = (verdicts[r.verdict || "not_scored"] || 0) + 1;
+      audit.record({ solution: "face-match", event: "face-match", decision: "allowed", detail: { candidates: body.results.length, verdicts } });
       res.json(body);
     }),
   );
