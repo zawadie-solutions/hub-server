@@ -232,7 +232,8 @@ function isSendKey(e) {
 function autoGrow(el) {
   if (!el || el.tagName !== 'TEXTAREA') return;
   el.style.height = 'auto';
-  el.style.height = `${el.scrollHeight}px`;
+  // scrollHeight leaves out the border; add it back so two lines don't show a scrollbar.
+  el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
 }
 document.addEventListener('input', (e) => {
   if (e.target.classList && e.target.classList.contains('chat-textarea')) autoGrow(e.target);

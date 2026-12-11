@@ -74,7 +74,7 @@
             <td class="gov-muted">
               <% var c = s.counts; var total = Object.keys(c).reduce(function (n, k) { return n + c[k]; }, 0); %>
               <% if (total) { %>
-              <%= c.allowed || 0 %> allowed<% if (c.flagged) { %>, <%= c.flagged %> flagged<% } %><% if (c.redacted) { %>, <%= c.redacted %> redacted<% } %><% if (c.blocked) { %>, <%= c.blocked %> blocked<% } %><% if (c.denied) { %>, <%= c.denied %> denied<% } %><% if (c.error) { %>, <%= c.error %> errors<% } %>
+              <%= c.allowed || 0 %> allowed<% if (c.flagged) { %>, <%= c.flagged %> flagged<% } %><% if (c.redacted) { %>, <%= c.redacted %> redacted<% } %><% if (c.blocked) { %>, <%= c.blocked %> blocked<% } %><% if (c.denied) { %>, <%= c.denied %> denied<% } %><% if (c.error) { %>, <%= c.error %> errors<% } %><% if (c.changed) { %>, <%= c.changed %> admin changes<% } %>
               <% } else { %>No events<% } %>
             </td>
             <td>
