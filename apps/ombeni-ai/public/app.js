@@ -429,8 +429,13 @@ function renderKnowledgeReader(doc) {
   reader.innerHTML = `
     <h3>${escapeHtml(doc.title)}</h3>
     <div class="knowledge-reader-meta">${doc.charCount || doc.body.length} characters · updated ${new Date(doc.updatedAt).toLocaleString()}</div>
+    ${doc.source && doc.source.type === 'website' ? `
+      <div class="knowledge-reader-meta">Website <a href="${escapeHtml(doc.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(doc.source.url)}</a> · ${doc.source.pages} page(s) read ${new Date(doc.source.scrapedAt).toLocaleString()}${doc.source.scrapedBy ? ` by ${escapeHtml(doc.source.scrapedBy)}` : ''}</div>
+    ` : ''}
+    <div id="kbWebsiteReport"></div>
     ${state.isAdmin ? `
       <div class="knowledge-reader-actions">
+        ${doc.source && doc.source.type === 'website' ? '<button class="btn btn-secondary btn-sm" id="rescrapeKbDocBtn">Re-read website</button>' : ''}
         <button class="btn btn-secondary btn-sm" id="editKbDocBtn">Edit</button>
         <button class="btn btn-danger btn-sm" id="deleteKbDocBtn">Delete</button>
       </div>
@@ -441,8 +446,82 @@ function renderKnowledgeReader(doc) {
   if (state.isAdmin) {
     document.getElementById('editKbDocBtn').addEventListener('click', () => renderKnowledgeEditor(doc));
     document.getElementById('deleteKbDocBtn').addEventListener('click', () => deleteKnowledgeDoc(doc.id));
+    const rescrape = document.getElementById('rescrapeKbDocBtn');
+    if (rescrape) {
+      rescrape.addEventListener('click', async () => {
+        if (!confirm('Read this website again and replace this document with what is on it now?')) return;
+        rescrape.disabled = true;
+        rescrape.textContent = 'Reading website… (up to 2 minutes)';
+        try {
+          const { data } = await api(`/knowledge/${doc.id}/rescrape`, { method: 'POST', body: '{}' });
+          renderKnowledgeReader(data.doc);
+          showWebsiteReport(data.report);
+          refreshKnowledge();
+        } catch (err) {
+          alert(`Couldn't re-read the website: ${err.message}`);
+          rescrape.disabled = false;
+          rescrape.textContent = 'Re-read website';
+        }
+      });
+    }
   }
 }
+
+// What happened while reading a website: pages read, pages skipped, and any
+// lines left out because they looked like instructions aimed at an AI.
+function showWebsiteReport(report) {
+  const el = document.getElementById('kbWebsiteReport');
+  if (!el || !report) return;
+  const parts = [`<div><strong>${report.pages} page(s) read.</strong>${report.truncated ? ' The website had more text than the 120,000-character limit, so the rest was left out.' : ''}${report.robotsBlocked ? ` ${report.robotsBlocked} page(s) skipped at the website's request (robots.txt).` : ''}</div>`];
+  if (report.flagged.length) {
+    parts.push(`<div style="margin-top:8px;color:#B45309;"><strong>${report.flagged.length} line(s) left out</strong> because they looked like instructions aimed at an AI:</div>`);
+    parts.push(`<ul style="margin:4px 0 0 18px;">${report.flagged.map(f => `<li><span class="muted">${escapeHtml(f.url)}</span><br>${escapeHtml(f.line)}</li>`).join('')}</ul>`);
+  }
+  if (report.skipped.length) {
+    parts.push(`<details style="margin-top:8px;"><summary>${report.skipped.length} page(s) couldn't be read</summary><ul style="margin:4px 0 0 18px;">${report.skipped.map(s => `<li>${escapeHtml(s.url)} · ${escapeHtml(s.reason)}</li>`).join('')}</ul></details>`);
+  }
+  el.innerHTML = `<div class="card" style="padding:10px 14px;margin:10px 0;font-size:12.5px;">${parts.join('')}</div>`;
+}
+
+const addWebsiteForm = document.getElementById('addWebsiteForm');
+document.getElementById('showAddWebsiteBtn').addEventListener('click', () => {
+  addWebsiteForm.hidden = !addWebsiteForm.hidden;
+  addKnowledgeForm.hidden = true;
+  if (!addWebsiteForm.hidden) document.getElementById('kbWebsiteUrl').focus();
+});
+document.getElementById('cancelAddWebsiteBtn').addEventListener('click', () => {
+  addWebsiteForm.hidden = true;
+  addWebsiteForm.reset();
+  document.getElementById('kbWebsiteStatus').textContent = '';
+});
+addWebsiteForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = document.getElementById('kbWebsiteUrl').value.trim();
+  if (!url) return;
+  const button = document.getElementById('addWebsiteSubmit');
+  const status = document.getElementById('kbWebsiteStatus');
+  button.disabled = true;
+  status.textContent = 'Reading the website… this can take up to 2 minutes.';
+  try {
+    const { data } = await api('/knowledge/website', {
+      method: 'POST',
+      body: JSON.stringify({
+        url,
+        title: document.getElementById('kbWebsiteTitle').value.trim(),
+        maxPages: Number(document.getElementById('kbWebsitePages').value)
+      })
+    });
+    addWebsiteForm.reset();
+    addWebsiteForm.hidden = true;
+    status.textContent = '';
+    await refreshKnowledge();
+    await openKnowledgeDoc(data.doc.id);
+    showWebsiteReport(data.report);
+  } catch (err) {
+    status.textContent = `Couldn't add the website: ${err.message}`;
+  }
+  button.disabled = false;
+});
 
 function renderKnowledgeEditor(doc) {
   const reader = document.getElementById('knowledgeReader');
@@ -488,7 +567,10 @@ async function deleteKnowledgeDoc(id) {
 
 const showAddKnowledgeBtn = document.getElementById('showAddKnowledgeBtn');
 const addKnowledgeForm = document.getElementById('addKnowledgeForm');
-showAddKnowledgeBtn.addEventListener('click', () => { addKnowledgeForm.hidden = !addKnowledgeForm.hidden; });
+showAddKnowledgeBtn.addEventListener('click', () => {
+  addKnowledgeForm.hidden = !addKnowledgeForm.hidden;
+  document.getElementById('addWebsiteForm').hidden = true;
+});
 document.getElementById('cancelAddKnowledgeBtn').addEventListener('click', () => {
   addKnowledgeForm.hidden = true;
   addKnowledgeForm.reset();

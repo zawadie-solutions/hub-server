@@ -193,8 +193,31 @@
             <div class="knowledge-sidebar card">
               <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;">
                 Zawadie Knowledge base
-                <button class="btn btn-secondary btn-sm" id="showAddKnowledgeBtn" data-admin-only hidden>+ Add</button>
+                <span style="display:flex;gap:6px;">
+                  <button class="btn btn-secondary btn-sm" id="showAddWebsiteBtn" data-admin-only hidden>+ Website</button>
+                  <button class="btn btn-secondary btn-sm" id="showAddKnowledgeBtn" data-admin-only hidden>+ Add</button>
+                </span>
               </div>
+
+              <form id="addWebsiteForm" class="add-knowledge-form" hidden>
+                <input type="text" id="kbWebsiteUrl" placeholder="https://example.com" autocomplete="off">
+                <input type="text" id="kbWebsiteTitle" placeholder="Document title (optional)">
+                <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;">
+                  Read up to
+                  <select id="kbWebsitePages">
+                    <option value="10">10 pages</option>
+                    <option value="25" selected>25 pages</option>
+                    <option value="50">50 pages</option>
+                  </select>
+                  of the same website
+                </label>
+                <div class="muted" style="font-size:11.5px;">Public https websites only. Follows the site's robots.txt. Lines that try to give the AI instructions are left out and listed for you.</div>
+                <div style="display:flex;gap:8px;">
+                  <button type="submit" class="btn btn-primary btn-sm" id="addWebsiteSubmit">Read website</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="cancelAddWebsiteBtn">Cancel</button>
+                </div>
+                <div id="kbWebsiteStatus" class="muted" style="font-size:12px;"></div>
+              </form>
 
               <form id="addKnowledgeForm" class="add-knowledge-form" hidden>
                 <input type="text" id="kbTitleInput" placeholder="Document title (optional if uploading a file)">

@@ -18,6 +18,8 @@ const slackService = require('../services/slackService');
 const authService = require('../services/authService');
 const calendarService = require('../services/calendarService');
 const { extractText } = require('../services/fileParser');
+const { scrapeWebsite } = require('../services/websiteScraper');
+const { rateLimit } = require('../../../lib/ai/guardrails');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
@@ -289,6 +291,55 @@ router.post('/knowledge', requireAdmin, upload.single('file'), async (req, res) 
     const doc = knowledgeStore.addDocument({ title, body });
     store.logActivity({ action: `Added knowledge document "${doc.title}"`, source: 'Knowledge base' });
     res.json({ success: true, data: doc });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// Add a whole website: crawls it (same site only, see services/websiteScraper.js)
+// and saves the text as one knowledge document that remembers its address, so
+// it can be re-read later. Admins only, and a few times per 10 minutes at most.
+const scrapeLimit = rateLimit({ windowMs: 10 * 60_000, max: 5, keyOf: req => req.appSession?.user?.email, message: 'Too many website reads. Please wait a few minutes and try again.' });
+
+function websiteSummary(result) {
+  return {
+    pages: result.pages.length,
+    skipped: result.skipped.slice(0, 20),
+    flagged: result.flagged.slice(0, 20),
+    truncated: result.truncated,
+    robotsBlocked: result.robotsBlocked
+  };
+}
+
+function websiteSource(result, user) {
+  return { type: 'website', url: result.url, site: result.site, scrapedAt: new Date().toISOString(), scrapedBy: user, pages: result.pages.length };
+}
+
+router.post('/knowledge/website', requireAdmin, scrapeLimit, async (req, res) => {
+  const user = req.appSession.user.name;
+  try {
+    const result = await scrapeWebsite(req.body.url, { maxPages: req.body.maxPages });
+    if (!result.body.trim()) return res.status(400).json({ success: false, error: 'No readable text was found on that website.' });
+    const title = (req.body.title || '').trim() || `Website: ${result.site}`;
+    const doc = knowledgeStore.addDocument({ title, body: result.body, source: websiteSource(result, user) });
+    store.logActivity({ user, action: `Added website "${result.site}" to the knowledge base (${result.pages.length} pages${result.flagged.length ? `, ${result.flagged.length} suspicious line(s) left out` : ''})`, source: 'Knowledge base' });
+    res.json({ success: true, data: { doc, report: websiteSummary(result) } });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/knowledge/:id/rescrape', requireAdmin, scrapeLimit, async (req, res) => {
+  const user = req.appSession.user.name;
+  const existing = knowledgeStore.getDocument(req.params.id);
+  if (!existing) return res.status(404).json({ success: false, error: 'Document not found' });
+  if (!existing.source || existing.source.type !== 'website') return res.status(400).json({ success: false, error: 'Only website documents can be re-read' });
+  try {
+    const result = await scrapeWebsite(existing.source.url, { maxPages: req.body.maxPages || existing.source.pages });
+    if (!result.body.trim()) return res.status(400).json({ success: false, error: 'No readable text was found on that website.' });
+    const doc = knowledgeStore.updateDocument(existing.id, { body: result.body, source: websiteSource(result, user) });
+    store.logActivity({ user, action: `Re-read website "${result.site}" for the knowledge base (${result.pages.length} pages)`, source: 'Knowledge base' });
+    res.json({ success: true, data: { doc, report: websiteSummary(result) } });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }

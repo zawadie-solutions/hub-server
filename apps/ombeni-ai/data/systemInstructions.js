@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const durable = require('./durableFiles');
 
 // Admin-editable text that gets woven into Ombeni AI's system prompt for every
 // chat response — behavior, tone, limitations, output format. Persisted to
@@ -15,7 +16,8 @@ const MAX_HISTORY = 10;
 const MAX_LENGTH = 50000;
 
 // One store per folder; the app uses this data/ folder, tests use a temporary one.
-function createStore(dir) {
+// onWrite(file) is told about every file written (the app's store keeps them in MySQL).
+function createStore(dir, onWrite = () => {}) {
   const BODY_FILE = path.join(dir, 'system-instructions.txt');
   const META_FILE = path.join(dir, 'system-instructions.meta.json');
   const HISTORY_FILE = path.join(dir, 'system-instructions.history.json');
@@ -65,13 +67,16 @@ function createStore(dir) {
         source: current.source
       });
       fs.writeFileSync(HISTORY_FILE, JSON.stringify(list.slice(0, MAX_HISTORY), null, 2), 'utf-8');
+      onWrite(HISTORY_FILE);
     }
     fs.writeFileSync(BODY_FILE, text, 'utf-8');
+    onWrite(BODY_FILE);
     fs.writeFileSync(META_FILE, JSON.stringify({
       updatedAt: new Date().toISOString(),
       updatedBy,
       source: source || 'Typed in Settings'
     }, null, 2), 'utf-8');
+    onWrite(META_FILE);
     return get();
   }
 
@@ -86,4 +91,4 @@ function createStore(dir) {
   return { get, set, history, restore, MAX_LENGTH };
 }
 
-module.exports = { ...createStore(__dirname), createStore, MAX_LENGTH };
+module.exports = { ...createStore(__dirname, durable.saved), createStore, MAX_LENGTH };
