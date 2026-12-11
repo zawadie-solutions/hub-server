@@ -35,6 +35,7 @@ const sessions = require('./store/sessions');
 const { getSessionSecret } = require('./store/secret');
 const { getSsoSecret } = require('./store/ssoSecret');
 const { requireLogin, requireAdmin, requireSolutionAccess } = require('./middleware/auth');
+const ai = require('./lib/ai');
 
 const SSO_SECRET = getSsoSecret();
 
@@ -73,7 +74,12 @@ app.post('/hooks/:solution/:hook', express.raw({ type: '*/*', limit: '1mb' }), (
   const hooks = Object.prototype.hasOwnProperty.call(publicHooks, req.params.solution) ? publicHooks[req.params.solution] : null;
   const hook = hooks && Object.prototype.hasOwnProperty.call(hooks, req.params.hook) ? hooks[req.params.hook] : null;
   if (typeof hook !== 'function') return res.status(404).send('Not found');
-  Promise.resolve(hook(req, res)).catch(next);
+  // Kill switch: a suspended solution takes no calls from outside services either.
+  if (ai.controls.isSuspended(req.params.solution)) {
+    ai.audit.record({ solution: req.params.solution, event: 'public-hook', decision: 'denied', detail: { hook: req.params.hook, reason: 'suspended' } });
+    return res.status(503).send('Suspended');
+  }
+  ai.context.run({ solution: req.params.solution, user: null }, () => Promise.resolve(hook(req, res)).catch(next));
 });
 
 app.use(express.urlencoded({ extended: false }));
@@ -209,8 +215,25 @@ function timeOfDayGreeting() {
   return 'Good evening';
 }
 
+// Kill switch (Zawadie AI Governance Framework, section 14): a solution an
+// admin has suspended answers with this page instead of running, for
+// everyone, admins included. Its API calls get a JSON error instead.
+function blockIfSuspended(sol) {
+  return (req, res, next) => {
+    if (!ai.controls.isSuspended(sol.id)) return next();
+    ai.audit.record({ solution: sol.id, user: req.session.user?.email, event: 'request', decision: 'denied', detail: { reason: 'suspended' } });
+    const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json') || req.method !== 'GET';
+    if (wantsJson) return res.status(503).json({ success: false, error: `${sol.name} has been suspended by a Zawadie admin.` });
+    res.status(503).render('error', {
+      user: req.session.user || null,
+      code: 503,
+      message: `${sol.name} has been suspended by a Zawadie admin. Contact your admin for details.`,
+    });
+  };
+}
+
 app.get('/', requireLogin, (req, res) => {
-  const mySolutions = solutionsFor(req.session.user);
+  const mySolutions = solutionsFor(req.session.user).map((s) => ({ ...s, suspended: ai.controls.isSuspended(s.id) }));
   res.render('hub', {
     user: req.session.user,
     displayName: nameFromEmail(req.session.user.email),
@@ -294,7 +317,14 @@ app.post('/admin/users/:email/delete', requireLogin, requireAdmin, wrap(async (r
 // ---------------- solution proxies ----------------
 
 for (const sol of SOLUTIONS) {
-  if (sol.externalUrl || sol.load) continue; // links straight out / built in; nothing to proxy
+  if (sol.externalUrl) {
+    // Hosted elsewhere: the hub card links straight out, except while the
+    // solution is suspended, when it links here and gets the suspended page.
+    // (The hub can't switch off the outside app itself.)
+    app.get(`/${sol.id}/`, requireSolutionAccess(sol.id), blockIfSuspended(sol), (req, res) => res.redirect(sol.externalUrl));
+    continue;
+  }
+  if (sol.load) continue; // built in; nothing to proxy
   const prefix = `/${sol.id}`;
 
   app.get(prefix, requireSolutionAccess(sol.id), (req, res) => res.redirect(301, `${prefix}/`));
@@ -302,6 +332,7 @@ for (const sol of SOLUTIONS) {
   app.use(
     prefix,
     requireSolutionAccess(sol.id),
+    blockIfSuspended(sol),
     createProxyMiddleware({
       target: sol.target,
       changeOrigin: true,
@@ -388,7 +419,7 @@ async function mountBuiltInSolutions() {
         res.status(503).render('error', { user: req.session.user || null, code: 503, message: `${sol.name} isn't available right now.` });
     }
     app.get(prefix, requireSolutionAccess(sol.id), (req, res) => res.redirect(301, `${prefix}/`));
-    app.use(prefix, requireSolutionAccess(sol.id), handOverUser, handler);
+    app.use(prefix, requireSolutionAccess(sol.id), blockIfSuspended(sol), handOverUser, ai.context.withContext(sol.id), handler);
   }
 }
 
@@ -429,6 +460,9 @@ function serverError(err, req, res, next) {
 async function boot() {
   await users.init(SOLUTIONS.map((s) => s.id));
   await sessions.init();
+  // Before the solutions start, so the kill switch is in force from the first request.
+  await ai.controls.init();
+  await ai.audit.ensureTable();
   await mountBuiltInSolutions();
   app.use(notFound); // last, so it can't shadow the built-in solutions' routes
   app.use(serverError);
