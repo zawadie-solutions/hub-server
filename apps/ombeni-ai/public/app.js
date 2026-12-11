@@ -19,6 +19,7 @@ const state = {
   workFocusId: null,           // opened from a Slack link (#work/<id>)
   workAsks: {},                // { [assignmentId]: [{ role, content }] } "Ask about this" threads
   workPanel: {},               // { [assignmentId]: 'explain' | 'check' } the open Phase 2 panel
+  editingTaskId: null,         // the task being edited in the task form (null = adding a new one)
   currentClient: null          // the client key open on the Clients page
 };
 
@@ -1093,7 +1094,7 @@ function statementHtml(a) {
     <div class="work-facts">
       ${due ? `<div><b>Due:</b> ${escapeHtml(due)}</div>` : ''}
       ${s.deliverTo ? `<div><b>Deliver to:</b> ${escapeHtml(s.deliverTo)}</div>` : ''}
-      ${a.assignedBy ? `<div><b>Asked by:</b> ${escapeHtml(a.assignedBy === 'self' ? 'You volunteered' : a.assignedBy)}</div>` : ''}
+      ${a.assignedBy && !(a.source === 'manual' && a.assignedBy === 'self') ? `<div><b>Asked by:</b> ${escapeHtml(a.assignedBy === 'self' ? 'You volunteered' : a.assignedBy)}</div>` : ''}
     </div>
     ${s.unclear.length ? `<div class="detail-section-title">Still unclear: ask before you start</div>${workPoints(s.unclear.map(u => ({ text: u })), 'unclear')}` : ''}`;
 }
@@ -1220,7 +1221,8 @@ function workCard(a, mode) {
   const open = state.workExpanded.has(a.id);
   const due = dueLabel(a.statement);
   const me = state.currentUser ? state.currentUser.email.toLowerCase() : '';
-  const meta = [`From ${a.meetingTitle}`, a.meetingDate, due ? `Due ${due}` : null].filter(Boolean).join(' · ');
+  const manual = a.source === 'manual';
+  const meta = [manual ? 'Added by you' : `From ${a.meetingTitle}`, a.meetingDate, due ? `Due ${due}` : null].filter(Boolean).join(' · ');
 
   let actions;
   if (mode === 'unassigned') {
@@ -1231,6 +1233,15 @@ function workCard(a, mode) {
       <button class="btn btn-secondary btn-sm" data-act="got_it" data-id="${a.id}">Got it</button>
       <button class="btn btn-ghost btn-sm" data-act="ask" data-id="${a.id}">Ask about this</button>
       <button class="btn btn-ghost btn-sm" data-act="not_mine" data-id="${a.id}">Not mine</button>
+      ${mondayControls(a)}`;
+  } else if (manual && a.status === 'confirmed') {
+    // Your own task: no meeting to ask about or give it back to.
+    actions = `
+      <button class="btn btn-primary btn-sm" data-act="panel" data-panel="check" data-id="${a.id}">Check my work</button>
+      <button class="btn btn-secondary btn-sm" data-act="done" data-id="${a.id}">Mark done</button>
+      <button class="btn btn-ghost btn-sm" data-act="panel" data-panel="explain" data-id="${a.id}">Explain it back</button>
+      <button class="btn btn-ghost btn-sm" data-act="edit-task" data-id="${a.id}">Edit</button>
+      <button class="btn btn-ghost btn-sm" data-act="delete-task" data-id="${a.id}">Delete</button>
       ${mondayControls(a)}`;
   } else if (a.status === 'confirmed') {
     actions = `
@@ -1259,7 +1270,7 @@ function workCard(a, mode) {
           <div class="work-card-title">${escapeHtml(a.title)}</div>
           <div class="list-card-meta">${escapeHtml(meta)}</div>
         </div>
-        <div class="work-tags">${a.sample ? '<span class="tag tag-neutral">Sample</span>' : ''}${mode === 'mine' ? `${a.status !== 'done' ? phase2Tag(a) : ''}${WORK_STATUS[a.status] || ''}` : '<span class="tag tag-gold">Unassigned</span>'}</div>
+        <div class="work-tags">${a.sample ? '<span class="tag tag-neutral">Sample</span>' : ''}${manual ? '<span class="tag tag-neutral">Your task</span>' : ''}${manual && a.status !== 'done' && a.statement.due && a.statement.due < new Date().toISOString().slice(0, 10) ? '<span class="tag tag-red">Overdue</span>' : ''}${mode === 'mine' ? `${a.status !== 'done' ? phase2Tag(a) : ''}${manual && a.status === 'confirmed' ? '<span class="tag tag-blue">Open</span>' : (WORK_STATUS[a.status] || '')}` : '<span class="tag tag-gold">Unassigned</span>'}</div>
       </div>
       ${open ? `
         <div class="work-body">
@@ -1282,7 +1293,7 @@ function renderWork() {
 
   let html = section('Your work', open.length
     ? cards(open, 'mine')
-    : '<div class="card empty-state">Nothing open. When you\'re given work in a recorded meeting, it shows up here and in your Slack.</div>');
+    : '<div class="card empty-state">Nothing open. When you\'re given work in a recorded meeting, it shows up here and in your Slack. You can also add your own with + Add a task.</div>');
 
   if (unassigned.length) html += section('Unassigned, from meetings you attended', cards(unassigned, 'unassigned'));
 
@@ -1357,6 +1368,17 @@ document.getElementById('workContent').addEventListener('click', async (e) => {
     return;
   }
   if (act === 'explain-send' || act === 'check-send') return sendPhase2Check(act, id, el);
+  if (act === 'edit-task') return openTaskForm(state.work.mine.find(a => a.id === id));
+  if (act === 'delete-task') {
+    if (!confirm('Delete this task? This cannot be undone.')) return;
+    try {
+      await api(`/work/${id}`, { method: 'DELETE' });
+      replaceWorkItem(null, id);
+    } catch (err) {
+      alert(err.message);
+    }
+    return;
+  }
   if (act === 'delete-sample') {
     if (!confirm('Delete this sample?')) return;
     try {
@@ -1393,6 +1415,74 @@ document.getElementById('workContent').addEventListener('click', async (e) => {
   } catch (err) {
     alert(err.message);
     renderWork();
+  }
+});
+
+// ---- Add / edit your own task ----
+
+const taskForm = document.getElementById('taskForm');
+
+function openTaskForm(task) {
+  state.editingTaskId = task ? task.id : null;
+  const s = task ? task.statement : { outcome: '', mustHaves: [], avoid: [], due: '', deliverTo: '' };
+  const list = (points) => escapeHtml(points.map(p => p.text).join('\n'));
+  taskForm.innerHTML = `
+    <div class="work-panel-title" style="margin-bottom:10px;">${task ? 'Edit your task' : 'Add a task'}</div>
+    <label class="task-field"><span>Task</span>
+      <input type="text" name="title" maxlength="200" required placeholder="e.g. Write the onboarding checklist for new clients" value="${task ? escapeHtml(task.title) : ''}"></label>
+    <label class="task-field"><span>What does done look like? <em>(optional, but it's what Ombeni checks your work against)</em></span>
+      <textarea name="outcome" rows="2" maxlength="1000" placeholder="e.g. Every new client gets one page they can follow on their own.">${escapeHtml(s.outcome || '')}</textarea></label>
+    <div class="task-row">
+      <label class="task-field"><span>Must have <em>(one per line)</em></span>
+        <textarea name="mustHaves" rows="3" placeholder="Fits on one page&#10;Workspace access within 2 days">${list(s.mustHaves)}</textarea></label>
+      <label class="task-field"><span>Avoid <em>(one per line)</em></span>
+        <textarea name="avoid" rows="3" placeholder="No pricing">${list(s.avoid)}</textarea></label>
+    </div>
+    <div class="task-row">
+      <label class="task-field"><span>Due date</span><input type="date" name="due" value="${escapeHtml(s.due || '')}"></label>
+      <label class="task-field"><span>Deliver to</span><input type="text" name="deliverTo" maxlength="120" placeholder="e.g. Tyler Clark" value="${escapeHtml(s.deliverTo || '')}"></label>
+      <label class="task-field"><span>Asked by</span><input type="text" name="assignedBy" maxlength="120" placeholder="Leave empty if it's your own idea" value="${task && task.assignedBy && task.assignedBy !== 'self' ? escapeHtml(task.assignedBy) : ''}"></label>
+    </div>
+    ${task && ((task.checks || []).length || task.explained) ? '<div class="work-note">Saving changes clears the earlier Explain it back and Check my work results, since what counts as done may have changed.</div>' : ''}
+    <div class="work-actions" style="margin-top:10px;">
+      <button class="btn btn-primary btn-sm" type="submit">${task ? 'Save changes' : 'Add task'}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-task-cancel>Cancel</button>
+      <span class="work-note" data-task-status></span>
+    </div>`;
+  taskForm.hidden = false;
+  taskForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  taskForm.querySelector('[name="title"]').focus();
+}
+
+document.getElementById('addTaskBtn').addEventListener('click', () => {
+  if (!taskForm.hidden && !state.editingTaskId) { taskForm.hidden = true; return; }
+  openTaskForm(null);
+});
+
+taskForm.addEventListener('click', (e) => {
+  if (e.target.closest('[data-task-cancel]')) {
+    taskForm.hidden = true;
+    state.editingTaskId = null;
+  }
+});
+
+taskForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(taskForm).entries());
+  const status = taskForm.querySelector('[data-task-status]');
+  const button = taskForm.querySelector('button[type="submit"]');
+  const id = state.editingTaskId;
+  button.disabled = true;
+  status.textContent = 'Saving…';
+  try {
+    const { data } = await api(id ? `/work/${id}` : '/work', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    taskForm.hidden = true;
+    state.editingTaskId = null;
+    state.workExpanded.add(data.id);
+    replaceWorkItem(data, id || data.id);
+  } catch (err) {
+    status.textContent = err.message;
+    button.disabled = false;
   }
 });
 

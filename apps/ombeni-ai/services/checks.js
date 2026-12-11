@@ -3,6 +3,7 @@
 // they deliver. Prompts and result clean-up only; the OpenAI calls are in
 // checkService.js.
 const { wrapUntrusted } = require('../../../lib/ai/guardrails');
+const { originText } = require('./manualTasks');
 
 const MAX_WORK_CHARS = 60000;
 
@@ -45,7 +46,7 @@ function requirementLines(reqs) {
 
 function explainPrompt(assignment, explanation) {
   const reqs = requirementsFor(assignment);
-  return `A Zawadie employee was given this work in the meeting "${assignment.meetingTitle}". Before starting,
+  return `A Zawadie employee was given this work ${originText(assignment)}. Before starting,
 they explained back, in their own words, what they are going to deliver. Your job is to catch
 misunderstandings now, not after the work is done.
 
@@ -110,7 +111,7 @@ function workPrompt(assignment, workText, { hasImage = false } = {}) {
 below, plus any notes they wrote. Look at the image carefully: its text, layout, visuals and anything
 missing. First copy every piece of text you can read in the image into "seen_text".`
     : `What they gave you is either the work itself (a document) or their description of what they did.`;
-  return `A Zawadie employee is about to deliver this work, from the meeting "${assignment.meetingTitle}". Check it
+  return `A Zawadie employee is about to deliver this work, ${originText(assignment).replace(/^in the/, 'from the')}. Check it
 against what was asked, requirement by requirement, before it goes out. ${intro}
 
 For each requirement:

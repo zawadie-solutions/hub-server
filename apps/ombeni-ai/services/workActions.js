@@ -21,6 +21,10 @@ async function respond(assignment, response, email) {
     await workStore.deleteAssignment(assignment.id);
     return null;
   }
+  // A task someone added themselves has no meeting to go back to: they delete it instead.
+  if (response === 'not_mine' && assignment.source === 'manual') {
+    throw new Error('You added this task yourself. Delete it instead.');
+  }
   if (response === 'not_mine') {
     // Back to the meeting's attendees, who can take it. Their own explanation
     // and checks stay private: they don't pass on with the work.

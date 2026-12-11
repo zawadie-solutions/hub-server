@@ -160,10 +160,15 @@
 
         <!-- MY WORK -->
         <section class="view" id="view-work" hidden>
-          <div class="card work-intro">
-            Every piece of work you were given in a meeting, with a success statement: exactly what it has to
-            look like, in the words people used. Only you can see this page.
+          <div class="card work-intro" style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;">
+            <div>
+              Every piece of work you were given in a meeting, with a success statement: exactly what it has to
+              look like, in the words people used. You can also add your own tasks, and Ombeni tracks them the
+              same way. Only you can see this page.
+            </div>
+            <button class="btn btn-primary btn-sm" id="addTaskBtn" type="button" style="flex-shrink:0;">+ Add a task</button>
           </div>
+          <form id="taskForm" class="card work-task-form" hidden></form>
           <div id="workContent"><div class="empty-state">Loading…</div></div>
         </section>
 

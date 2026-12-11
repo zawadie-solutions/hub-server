@@ -284,7 +284,9 @@ function slackMessage(assignment, link, { interactive = false } = {}) {
 function mondayUpdateText(assignment) {
   const s = assignment.statement;
   const quote = (p) => (p.quote ? ` ("${p.quote}"${p.speaker ? ` (${p.speaker}${p.time ? `, ${p.time}` : ''})` : ''})` : '');
-  const parts = [`Success statement from ${assignment.meetingTitle} (${assignment.meetingDate || ''})`];
+  const parts = [assignment.source === 'manual'
+    ? `Success statement (added in Ombeni by ${assignment.ownerName || assignment.ownerEmail || 'its owner'})`
+    : `Success statement from ${assignment.meetingTitle} (${assignment.meetingDate || ''})`];
   if (s.outcome) parts.push(`${SUCCESS_HEADING}\n"${s.outcome}"`);
   if (s.mustHaves.length) parts.push(`Must have:\n${s.mustHaves.map(p => `- ${p.text}${quote(p)}`).join('\n')}`);
   if (s.avoid.length) parts.push(`Avoid:\n${s.avoid.map(p => `- ${p.text}${quote(p)}`).join('\n')}`);
