@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<%- include('partials/head', { title: 'AI governance — Zawadie AI Hub' }) %>
+</head>
+<body>
+
+<%- include('partials/nav', { user: user, active: 'ai-governance' }) %>
+
+<main class="page">
+
+  <div class="section-header">
+    <h1>AI governance</h1>
+    <p>The Zawadie AI Governance Framework in practice: every solution's register entry and approval record, the kill switch, and the AI audit log. Admins only.</p>
+  </div>
+
+  <% if (notice) { %><div class="banner banner-success"><%= notice %></div><% } %>
+  <% if (error) { %><div class="banner banner-error"><%= error %></div><% } %>
+
+  <section class="panel">
+    <h2 class="panel-title">Governance framework document</h2>
+    <% if (documents.length) { %>
+    <p class="gov-muted">Current version: <strong><%= documents[0].filename %></strong>, uploaded <%= new Date(documents[0].uploadedAt).toLocaleString() %> by <%= documents[0].uploadedBy %>.</p>
+    <p style="margin:10px 0 16px"><a class="btn btn-primary btn-sm" href="/admin/ai-governance/document" target="_blank" rel="noopener">Open the framework (PDF)</a></p>
+    <% if (documents.length > 1) { %>
+    <details class="gov-details"><summary>Earlier versions</summary>
+      <ul>
+        <% documents.slice(1).forEach(function (d) { %>
+        <li><a href="/admin/ai-governance/document?id=<%= d.id %>" target="_blank" rel="noopener"><%= d.filename %></a> · <%= new Date(d.uploadedAt).toLocaleString() %> · <%= d.uploadedBy %></li>
+        <% }) %>
+      </ul>
+    </details>
+    <% } %>
+    <% } else { %>
+    <p class="gov-muted">No document uploaded yet. Upload the framework PDF here. It's kept in the hub database, outside the code repository, and only admins can open it.</p>
+    <% } %>
+    <form method="POST" action="/admin/ai-governance/document" enctype="multipart/form-data" class="gov-inline-form">
+      <input class="input" type="file" name="file" accept="application/pdf,.pdf" required />
+      <button class="btn btn-secondary btn-sm" type="submit"><%= documents.length ? 'Upload a new version' : 'Upload PDF' %></button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">AI System Register</h2>
+    <p class="gov-muted" style="margin-bottom:14px">Each solution in the hub, what AI it uses, and its approval record. Counts are from the AI audit log over the last 30 days.</p>
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Solution</th>
+            <th>AI use</th>
+            <th>Risk class</th>
+            <th>Owners</th>
+            <th>Approval</th>
+            <th>Last 30 days</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% register.forEach(function (s) { var v = s.record.values || {}; %>
+          <tr>
+            <td><a href="/admin/ai-governance/<%= s.id %>"><strong><%= s.name %></strong></a><div class="gov-muted"><%= s.externalUrl ? 'Hosted outside the hub' : 'Runs in the hub' %></div></td>
+            <td><%= s.aiUse %></td>
+            <td><%= v.riskClass || (s.usesAI ? 'Not set' : '—') %></td>
+            <td>
+              <% if (v.businessOwner || v.technicalOwner) { %>
+              <div>Business: <%= v.businessOwner || '—' %></div><div>Technical: <%= v.technicalOwner || '—' %></div>
+              <% } else { %><span class="gov-warn"><%= s.usesAI ? 'Not named' : '—' %></span><% } %>
+            </td>
+            <td>
+              <span class="pill <%= s.record.status === 'Approved' ? 'pill-employee' : 'pill-muted' %>"><%= s.record.status %></span>
+              <% if (s.record.saved) { %><div class="gov-muted">v<%= s.record.version %></div><% } %>
+            </td>
+            <td class="gov-muted">
+              <% var c = s.counts; var total = Object.keys(c).reduce(function (n, k) { return n + c[k]; }, 0); %>
+              <% if (total) { %>
+              <%= c.allowed || 0 %> allowed<% if (c.flagged) { %>, <%= c.flagged %> flagged<% } %><% if (c.redacted) { %>, <%= c.redacted %> redacted<% } %><% if (c.blocked) { %>, <%= c.blocked %> blocked<% } %><% if (c.denied) { %>, <%= c.denied %> denied<% } %><% if (c.error) { %>, <%= c.error %> errors<% } %>
+              <% } else { %>No events<% } %>
+            </td>
+            <td>
+              <% if (s.control.suspended) { %>
+              <span class="pill gov-pill-off">Suspended</span>
+              <div class="gov-muted"><%= s.control.reason %> · <%= s.control.changedBy %></div>
+              <form method="POST" action="/admin/ai-governance/<%= s.id %>/resume" class="gov-inline-form">
+                <input class="input" name="note" placeholder="What was checked before resuming?" required />
+                <button class="btn btn-secondary btn-sm" type="submit">Resume</button>
+              </form>
+              <% } else { %>
+              <span class="pill pill-employee">Running</span>
+              <details class="gov-details"><summary>Suspend</summary>
+                <form method="POST" action="/admin/ai-governance/<%= s.id %>/suspend" class="gov-inline-form"
+                      onsubmit="return confirm('Suspend <%= s.name %> for everyone, admins included?');">
+                  <input class="input" name="reason" placeholder="Reason (required)" required />
+                  <button class="btn btn-ghost btn-sm btn-danger" type="submit">Suspend now</button>
+                </form>
+              </details>
+              <% } %>
+            </td>
+          </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">Security events</h2>
+    <p class="gov-muted" style="margin-bottom:14px">The latest flagged, redacted, blocked and denied events, and governance changes. The log keeps labels and counts, never prompts or replies, for <%= retentionDays %> days.</p>
+    <% if (events.length) { %>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>When</th><th>Solution</th><th>User</th><th>Event</th><th>Decision</th><th>Detail</th></tr></thead>
+        <tbody>
+          <% events.forEach(function (e) { %>
+          <tr>
+            <td class="gov-nowrap"><%= new Date(e.at).toLocaleString() %></td>
+            <td><%= e.solution %></td>
+            <td><%= e.user || '—' %></td>
+            <td><%= e.event %></td>
+            <td><span class="pill <%= e.decision === 'blocked' || e.decision === 'denied' ? 'gov-pill-off' : 'pill-muted' %>"><%= e.decision %></span></td>
+            <td class="gov-detail"><%= e.detail || '' %></td>
+          </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    </div>
+    <% } else { %>
+    <p class="gov-muted">No security events yet.</p>
+    <% } %>
+  </section>
+
+  <%- include('partials/footer') %>
+
+</main>
+</body>
+</html>

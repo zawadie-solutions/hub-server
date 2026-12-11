@@ -36,6 +36,9 @@ const { getSessionSecret } = require('./store/secret');
 const { getSsoSecret } = require('./store/ssoSecret');
 const { requireLogin, requireAdmin, requireSolutionAccess } = require('./middleware/auth');
 const ai = require('./lib/ai');
+const governance = require('./lib/ai/governanceStore');
+const aiRegistry = require('./lib/ai/registry');
+const multer = require('multer');
 
 const SSO_SECRET = getSsoSecret();
 
@@ -314,6 +317,121 @@ app.post('/admin/users/:email/delete', requireLogin, requireAdmin, wrap(async (r
   res.redirect('/admin?notice=' + encodeURIComponent(`${email} was removed.`));
 }));
 
+// ---------------- AI governance (admins only) ----------------
+// The Zawadie AI Governance Framework in practice: the AI System Register
+// (section 5), each solution's approval record (Appendix A) with its change
+// history (section 12), the kill switch (section 14), the AI audit log
+// (section 13), and the framework document itself. Every route here is
+// admin-only, the document included.
+
+const solutionById = (id) => SOLUTIONS.find((s) => s.id === id) || null;
+const governanceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: governance.MAX_DOCUMENT_BYTES, files: 1 } });
+const govRedirect = (res, kind, text, path = '/admin/ai-governance') => res.redirect(`${path}?${kind}=${encodeURIComponent(text)}`);
+
+app.get('/admin/ai-governance', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const records = await governance.allRecords(SOLUTIONS.map((s) => s.id));
+  const summary = await ai.audit.summary({ days: 30 });
+  const counts = {};
+  for (const row of summary) {
+    counts[row.solution] = counts[row.solution] || {};
+    counts[row.solution][row.decision] = Number(row.count);
+  }
+  res.render('ai-governance', {
+    user: req.session.user,
+    register: SOLUTIONS.map((s) => ({
+      ...s,
+      aiUse: aiRegistry.defaultsFor(s.id).aiUse,
+      usesAI: aiRegistry.usesAI(s.id),
+      record: records[s.id],
+      control: ai.controls.get(s.id),
+      counts: counts[s.id] || {},
+    })),
+    documents: await governance.documentVersions(),
+    events: (await ai.audit.recent({ limit: 300 })).filter((e) => e.decision !== 'allowed').slice(0, 60),
+    retentionDays: ai.audit.RETENTION_DAYS,
+    notice: req.query.notice || null,
+    error: req.query.error || null,
+  });
+}));
+
+app.get('/admin/ai-governance/document', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const doc = await governance.getDocument(req.query.id ? Number(req.query.id) : null);
+  if (!doc) return notFound(req, res);
+  ai.audit.record({ solution: 'hub', user: req.session.user.email, event: 'governance-document-viewed', decision: 'allowed', detail: { id: doc.id } });
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `inline; filename="${doc.filename.replace(/"/g, '')}"`,
+    'Cache-Control': 'no-store, private',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
+  });
+  res.send(doc.content);
+}));
+
+app.post('/admin/ai-governance/document', requireLogin, requireAdmin, (req, res, next) => {
+  governanceUpload.single('file')(req, res, (err) => {
+    if (err) return govRedirect(res, 'error', err.code === 'LIMIT_FILE_SIZE' ? 'That file is over 15 MB.' : 'The upload failed.');
+    next();
+  });
+}, wrap(async (req, res) => {
+  if (!req.file) return govRedirect(res, 'error', 'Choose the PDF to upload.');
+  try {
+    await governance.saveDocument({ filename: req.file.originalname, buffer: req.file.buffer, by: req.session.user.email });
+  } catch (err) {
+    return govRedirect(res, 'error', err.message);
+  }
+  govRedirect(res, 'notice', 'Governance document uploaded. Only admins can open it.');
+}));
+
+app.post('/admin/ai-governance/:id/suspend', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  const reason = (req.body.reason || '').trim();
+  if (!reason) return govRedirect(res, 'error', `Give a reason for suspending ${sol.name}.`);
+  await ai.controls.setSuspended(sol.id, true, { reason, by: req.session.user.email });
+  govRedirect(res, 'notice', `${sol.name} is suspended for everyone.${sol.externalUrl ? ' It is hosted outside the hub, so the hub can only block its link: stop the app where it is hosted too.' : ''}`);
+}));
+
+app.post('/admin/ai-governance/:id/resume', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  const note = (req.body.note || '').trim();
+  // Section 14: reactivation needs documented verification.
+  if (!note) return govRedirect(res, 'error', `Say what was checked before resuming ${sol.name}.`);
+  await ai.controls.setSuspended(sol.id, false, { reason: note, by: req.session.user.email });
+  govRedirect(res, 'notice', `${sol.name} is running again.`);
+}));
+
+app.get('/admin/ai-governance/:id', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  res.render('ai-governance-record', {
+    user: req.session.user,
+    sol,
+    aiUse: aiRegistry.defaultsFor(sol.id).aiUse,
+    fields: aiRegistry.FIELDS,
+    statuses: aiRegistry.STATUSES,
+    record: await governance.getRecord(sol.id),
+    changes: await governance.changes(sol.id),
+    control: ai.controls.get(sol.id),
+    events: await ai.audit.recent({ solution: sol.id, limit: 40 }),
+    notice: req.query.notice || null,
+    error: req.query.error || null,
+  });
+}));
+
+app.post('/admin/ai-governance/:id', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  const path = `/admin/ai-governance/${encodeURIComponent(sol.id)}`;
+  try {
+    await governance.saveRecord(sol.id, req.body, { status: req.body.status, changeNote: req.body.changeNote, by: req.session.user.email });
+  } catch (err) {
+    return govRedirect(res, 'error', err.message, path);
+  }
+  govRedirect(res, 'notice', 'Approval record saved as a new version.', path);
+}));
+
 // ---------------- solution proxies ----------------
 
 for (const sol of SOLUTIONS) {
@@ -463,6 +581,7 @@ async function boot() {
   // Before the solutions start, so the kill switch is in force from the first request.
   await ai.controls.init();
   await ai.audit.ensureTable();
+  await governance.init();
   await mountBuiltInSolutions();
   app.use(notFound); // last, so it can't shadow the built-in solutions' routes
   app.use(serverError);
