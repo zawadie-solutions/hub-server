@@ -224,13 +224,34 @@ function statCard(num, label) {
   return `<div class="stat-card"><div class="num">${num}</div><div class="label">${escapeHtml(label)}</div></div>`;
 }
 
+// Chat boxes are textareas: Enter sends, Shift+Enter adds a new line. Each box
+// also grows with its text (up to a cap set in style.css).
+function isSendKey(e) {
+  return e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
+}
+function autoGrow(el) {
+  if (!el || el.tagName !== 'TEXTAREA') return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+}
+document.addEventListener('input', (e) => {
+  if (e.target.classList && e.target.classList.contains('chat-textarea')) autoGrow(e.target);
+});
+// Run send(), then shrink the box back once send() has cleared it.
+function sendFrom(el, send) {
+  send();
+  requestAnimationFrame(() => autoGrow(el));
+}
+
 document.getElementById('homeAskInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.value.trim()) {
-    const q = e.target.value.trim();
-    e.target.value = '';
-    goToView('ask');
-    sendChatMessage(q);
-  }
+  if (!isSendKey(e)) return;
+  e.preventDefault();
+  if (!e.target.value.trim()) return;
+  const q = e.target.value.trim();
+  e.target.value = '';
+  autoGrow(e.target);
+  goToView('ask');
+  sendChatMessage(q);
 });
 
 document.querySelectorAll('.chip[data-prompt]').forEach(chip => {
@@ -247,7 +268,11 @@ const chatInput = document.getElementById('chatInput');
 const chatFileInput = document.getElementById('chatFileInput');
 const chatAttachmentChip = document.getElementById('chatAttachmentChip');
 document.getElementById('chatSendBtn').addEventListener('click', () => sendChatMessage());
-chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChatMessage(); });
+chatInput.addEventListener('keydown', (e) => {
+  if (!isSendKey(e)) return;
+  e.preventDefault();
+  sendFrom(chatInput, () => sendChatMessage());
+});
 
 document.getElementById('chatAttachBtn').addEventListener('click', () => chatFileInput.click());
 chatFileInput.addEventListener('change', async () => {
@@ -793,7 +818,7 @@ async function renderMeetingDetail() {
       </div>
       <div id="meetingChatThread" class="chat-thread meeting-chat-thread"></div>
       <div class="chat-input-area">
-        <input type="text" id="meetingChatInput" placeholder="Ask about this meeting...">
+        <textarea id="meetingChatInput" class="chat-textarea" rows="1" placeholder="Ask about this meeting... (Shift+Enter for a new line)"></textarea>
         <button class="btn btn-primary btn-sm" id="meetingChatSendBtn">Send</button>
       </div>
     </div>
@@ -817,7 +842,11 @@ async function renderMeetingDetail() {
   const meetingChatSendBtn = document.getElementById('meetingChatSendBtn');
   if (meetingChatSendBtn) {
     meetingChatSendBtn.addEventListener('click', () => sendMeetingChatMessage(m));
-    meetingChatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMeetingChatMessage(m); });
+    meetingChatInput.addEventListener('keydown', (e) => {
+      if (!isSendKey(e)) return;
+      e.preventDefault();
+      sendFrom(meetingChatInput, () => sendMeetingChatMessage(m));
+    });
   }
 
   const recapBtn = document.getElementById('recapDraftBtn');
@@ -1010,7 +1039,7 @@ function askPanel(a) {
         ${thread.map(h => `<div class="msg ${h.role === 'user' ? 'user' : 'bot'}"><div class="msg-bubble">${h.role === 'user' ? escapeHtml(h.content) : replyHtml(h.content)}</div></div>`).join('')}
       </div>
       <div class="chat-input-area">
-        <input type="text" data-ask-input="${a.id}" placeholder="e.g. What exactly did they say about the format?">
+        <textarea data-ask-input="${a.id}" class="chat-textarea" rows="1" placeholder="e.g. What exactly did they say about the format? (Shift+Enter for a new line)"></textarea>
         <button class="btn btn-primary btn-sm" data-act="ask-send" data-id="${a.id}">Ask</button>
       </div>
     </div>`;
@@ -1310,7 +1339,10 @@ async function sendPhase2Check(act, id, button) {
 }
 
 document.getElementById('workContent').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.dataset.askInput) sendWorkQuestion(e.target.dataset.askInput);
+  if (!isSendKey(e) || !e.target.dataset.askInput) return;
+  e.preventDefault();
+  const el = e.target;
+  sendFrom(el, () => sendWorkQuestion(el.dataset.askInput));
 });
 
 // ---------------- Clients ----------------
