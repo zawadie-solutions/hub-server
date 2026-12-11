@@ -129,7 +129,7 @@
 
           <div class="ask-launcher card" id="homeAskLauncher">
             <svg viewBox="0 0 24 24" class="sparkle"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/></svg>
-            <input type="text" id="homeAskInput" placeholder="Ask Ombeni anything about Zawadie, its meetings, or its tasks...">
+            <textarea id="homeAskInput" class="chat-textarea" rows="1" placeholder="Ask Ombeni anything about Zawadie, its meetings, or its tasks... (Shift+Enter for a new line)"></textarea>
           </div>
 
           <div class="chip-row">
@@ -160,10 +160,15 @@
 
         <!-- MY WORK -->
         <section class="view" id="view-work" hidden>
-          <div class="card work-intro">
-            Every piece of work you were given in a meeting, with a success statement: exactly what it has to
-            look like, in the words people used. Only you can see this page.
+          <div class="card work-intro" style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;">
+            <div>
+              Every piece of work you were given in a meeting, with a success statement: exactly what it has to
+              look like, in the words people used. You can also add your own tasks, and Ombeni tracks them the
+              same way. Only you can see this page.
+            </div>
+            <button class="btn btn-primary btn-sm" id="addTaskBtn" type="button" style="flex-shrink:0;">+ Add a task</button>
           </div>
+          <form id="taskForm" class="card work-task-form" hidden></form>
           <div id="workContent"><div class="empty-state">Loading…</div></div>
         </section>
 
@@ -181,7 +186,7 @@
               <button class="btn btn-ghost btn-icon" id="chatAttachBtn" title="Attach a file">
                 <svg viewBox="0 0 24 24"><path d="M21.44 11.05 12.25 20.24a5 5 0 0 1-7.07-7.07l8.48-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a2 2 0 0 1-2.83-2.83l7.78-7.78"/></svg>
               </button>
-              <input type="text" id="chatInput" placeholder="Ask Ombeni anything...">
+              <textarea id="chatInput" class="chat-textarea" rows="1" placeholder="Ask Ombeni anything... (Shift+Enter for a new line)"></textarea>
               <button class="btn btn-primary" id="chatSendBtn">Send</button>
             </div>
           </div>
@@ -193,8 +198,31 @@
             <div class="knowledge-sidebar card">
               <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;">
                 Zawadie Knowledge base
-                <button class="btn btn-secondary btn-sm" id="showAddKnowledgeBtn" data-admin-only hidden>+ Add</button>
+                <span style="display:flex;gap:6px;">
+                  <button class="btn btn-secondary btn-sm" id="showAddWebsiteBtn" style="white-space:nowrap;" data-admin-only hidden>+ Website</button>
+                  <button class="btn btn-secondary btn-sm" id="showAddKnowledgeBtn" style="white-space:nowrap;" data-admin-only hidden>+ Add</button>
+                </span>
               </div>
+
+              <form id="addWebsiteForm" class="add-knowledge-form" hidden>
+                <input type="text" id="kbWebsiteUrl" placeholder="https://example.com" autocomplete="off">
+                <input type="text" id="kbWebsiteTitle" placeholder="Document title (optional)">
+                <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px;">
+                  Read up to
+                  <select id="kbWebsitePages">
+                    <option value="10">10 pages</option>
+                    <option value="25" selected>25 pages</option>
+                    <option value="50">50 pages</option>
+                  </select>
+                  of the same website
+                </label>
+                <div class="muted" style="font-size:11.5px;">Public https websites only. Follows the site's robots.txt. Lines that try to give the AI instructions are left out and listed for you.</div>
+                <div style="display:flex;gap:8px;">
+                  <button type="submit" class="btn btn-primary btn-sm" id="addWebsiteSubmit">Read website</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="cancelAddWebsiteBtn">Cancel</button>
+                </div>
+                <div id="kbWebsiteStatus" class="muted" style="font-size:12px;"></div>
+              </form>
 
               <form id="addKnowledgeForm" class="add-knowledge-form" hidden>
                 <input type="text" id="kbTitleInput" placeholder="Document title (optional if uploading a file)">
@@ -285,11 +313,20 @@
                 Defines Ombeni AI's behavior, character, limitations, and response format across every
                 answer in Ask Ombeni. Applies immediately — no restart needed.
               </div>
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+                <input type="file" id="systemInstructionsFile" accept=".pdf,.docx" hidden>
+                <button class="btn btn-secondary btn-sm" id="uploadSystemInstructionsBtn" type="button">Upload from a file (PDF or Word)</button>
+                <span class="muted" id="systemInstructionsFileNote" style="font-size:11.5px;">Type below, or upload a file. Its text appears here so you can check it before saving.</span>
+              </div>
               <textarea id="systemInstructionsInput" class="kb-edit-textarea" style="min-height:200px;" placeholder="e.g. Always respond in a formal tone. Keep answers under 150 words unless asked for detail. Never speculate about unannounced hires..."></textarea>
               <div style="margin-top:10px;display:flex;align-items:center;gap:12px;">
                 <button class="btn btn-primary btn-sm" id="saveSystemInstructionsBtn">Save instructions</button>
                 <span class="muted" id="systemInstructionsMeta" style="font-size:11.5px;"></span>
               </div>
+              <details id="systemInstructionsHistory" style="margin-top:14px;">
+                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Earlier versions</summary>
+                <div id="systemInstructionsHistoryList" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;"></div>
+              </details>
             </div>
           </div>
 

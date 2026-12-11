@@ -19,6 +19,7 @@ const state = {
   workFocusId: null,           // opened from a Slack link (#work/<id>)
   workAsks: {},                // { [assignmentId]: [{ role, content }] } "Ask about this" threads
   workPanel: {},               // { [assignmentId]: 'explain' | 'check' } the open Phase 2 panel
+  editingTaskId: null,         // the task being edited in the task form (null = adding a new one)
   currentClient: null          // the client key open on the Clients page
 };
 
@@ -224,13 +225,35 @@ function statCard(num, label) {
   return `<div class="stat-card"><div class="num">${num}</div><div class="label">${escapeHtml(label)}</div></div>`;
 }
 
+// Chat boxes are textareas: Enter sends, Shift+Enter adds a new line. Each box
+// also grows with its text (up to a cap set in style.css).
+function isSendKey(e) {
+  return e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
+}
+function autoGrow(el) {
+  if (!el || el.tagName !== 'TEXTAREA') return;
+  el.style.height = 'auto';
+  // scrollHeight leaves out the border; add it back so two lines don't show a scrollbar.
+  el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+}
+document.addEventListener('input', (e) => {
+  if (e.target.classList && e.target.classList.contains('chat-textarea')) autoGrow(e.target);
+});
+// Run send(), then shrink the box back once send() has cleared it.
+function sendFrom(el, send) {
+  send();
+  requestAnimationFrame(() => autoGrow(el));
+}
+
 document.getElementById('homeAskInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.value.trim()) {
-    const q = e.target.value.trim();
-    e.target.value = '';
-    goToView('ask');
-    sendChatMessage(q);
-  }
+  if (!isSendKey(e)) return;
+  e.preventDefault();
+  if (!e.target.value.trim()) return;
+  const q = e.target.value.trim();
+  e.target.value = '';
+  autoGrow(e.target);
+  goToView('ask');
+  sendChatMessage(q);
 });
 
 document.querySelectorAll('.chip[data-prompt]').forEach(chip => {
@@ -247,7 +270,11 @@ const chatInput = document.getElementById('chatInput');
 const chatFileInput = document.getElementById('chatFileInput');
 const chatAttachmentChip = document.getElementById('chatAttachmentChip');
 document.getElementById('chatSendBtn').addEventListener('click', () => sendChatMessage());
-chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChatMessage(); });
+chatInput.addEventListener('keydown', (e) => {
+  if (!isSendKey(e)) return;
+  e.preventDefault();
+  sendFrom(chatInput, () => sendChatMessage());
+});
 
 document.getElementById('chatAttachBtn').addEventListener('click', () => chatFileInput.click());
 chatFileInput.addEventListener('change', async () => {
@@ -404,8 +431,13 @@ function renderKnowledgeReader(doc) {
   reader.innerHTML = `
     <h3>${escapeHtml(doc.title)}</h3>
     <div class="knowledge-reader-meta">${doc.charCount || doc.body.length} characters · updated ${new Date(doc.updatedAt).toLocaleString()}</div>
+    ${doc.source && doc.source.type === 'website' ? `
+      <div class="knowledge-reader-meta">Website <a href="${escapeHtml(doc.source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(doc.source.url)}</a> · ${doc.source.pages} page(s) read ${new Date(doc.source.scrapedAt).toLocaleString()}${doc.source.scrapedBy ? ` by ${escapeHtml(doc.source.scrapedBy)}` : ''}</div>
+    ` : ''}
+    <div id="kbWebsiteReport"></div>
     ${state.isAdmin ? `
       <div class="knowledge-reader-actions">
+        ${doc.source && doc.source.type === 'website' ? '<button class="btn btn-secondary btn-sm" id="rescrapeKbDocBtn">Re-read website</button>' : ''}
         <button class="btn btn-secondary btn-sm" id="editKbDocBtn">Edit</button>
         <button class="btn btn-danger btn-sm" id="deleteKbDocBtn">Delete</button>
       </div>
@@ -416,8 +448,82 @@ function renderKnowledgeReader(doc) {
   if (state.isAdmin) {
     document.getElementById('editKbDocBtn').addEventListener('click', () => renderKnowledgeEditor(doc));
     document.getElementById('deleteKbDocBtn').addEventListener('click', () => deleteKnowledgeDoc(doc.id));
+    const rescrape = document.getElementById('rescrapeKbDocBtn');
+    if (rescrape) {
+      rescrape.addEventListener('click', async () => {
+        if (!confirm('Read this website again and replace this document with what is on it now?')) return;
+        rescrape.disabled = true;
+        rescrape.textContent = 'Reading website… (up to 2 minutes)';
+        try {
+          const { data } = await api(`/knowledge/${doc.id}/rescrape`, { method: 'POST', body: '{}' });
+          renderKnowledgeReader(data.doc);
+          showWebsiteReport(data.report);
+          refreshKnowledge();
+        } catch (err) {
+          alert(`Couldn't re-read the website: ${err.message}`);
+          rescrape.disabled = false;
+          rescrape.textContent = 'Re-read website';
+        }
+      });
+    }
   }
 }
+
+// What happened while reading a website: pages read, pages skipped, and any
+// lines left out because they looked like instructions aimed at an AI.
+function showWebsiteReport(report) {
+  const el = document.getElementById('kbWebsiteReport');
+  if (!el || !report) return;
+  const parts = [`<div><strong>${report.pages} page(s) read.</strong>${report.truncated ? ' The website had more text than the 120,000-character limit, so the rest was left out.' : ''}${report.robotsBlocked ? ` ${report.robotsBlocked} page(s) skipped at the website's request (robots.txt).` : ''}</div>`];
+  if (report.flagged.length) {
+    parts.push(`<div style="margin-top:8px;color:#B45309;"><strong>${report.flagged.length} line(s) left out</strong> because they looked like instructions aimed at an AI:</div>`);
+    parts.push(`<ul style="margin:4px 0 0 18px;">${report.flagged.map(f => `<li><span class="muted">${escapeHtml(f.url)}</span><br>${escapeHtml(f.line)}</li>`).join('')}</ul>`);
+  }
+  if (report.skipped.length) {
+    parts.push(`<details style="margin-top:8px;"><summary>${report.skipped.length} page(s) couldn't be read</summary><ul style="margin:4px 0 0 18px;">${report.skipped.map(s => `<li>${escapeHtml(s.url)} · ${escapeHtml(s.reason)}</li>`).join('')}</ul></details>`);
+  }
+  el.innerHTML = `<div class="card" style="padding:10px 14px;margin:10px 0;font-size:12.5px;">${parts.join('')}</div>`;
+}
+
+const addWebsiteForm = document.getElementById('addWebsiteForm');
+document.getElementById('showAddWebsiteBtn').addEventListener('click', () => {
+  addWebsiteForm.hidden = !addWebsiteForm.hidden;
+  addKnowledgeForm.hidden = true;
+  if (!addWebsiteForm.hidden) document.getElementById('kbWebsiteUrl').focus();
+});
+document.getElementById('cancelAddWebsiteBtn').addEventListener('click', () => {
+  addWebsiteForm.hidden = true;
+  addWebsiteForm.reset();
+  document.getElementById('kbWebsiteStatus').textContent = '';
+});
+addWebsiteForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = document.getElementById('kbWebsiteUrl').value.trim();
+  if (!url) return;
+  const button = document.getElementById('addWebsiteSubmit');
+  const status = document.getElementById('kbWebsiteStatus');
+  button.disabled = true;
+  status.textContent = 'Reading the website… this can take up to 2 minutes.';
+  try {
+    const { data } = await api('/knowledge/website', {
+      method: 'POST',
+      body: JSON.stringify({
+        url,
+        title: document.getElementById('kbWebsiteTitle').value.trim(),
+        maxPages: Number(document.getElementById('kbWebsitePages').value)
+      })
+    });
+    addWebsiteForm.reset();
+    addWebsiteForm.hidden = true;
+    status.textContent = '';
+    await refreshKnowledge();
+    await openKnowledgeDoc(data.doc.id);
+    showWebsiteReport(data.report);
+  } catch (err) {
+    status.textContent = `Couldn't add the website: ${err.message}`;
+  }
+  button.disabled = false;
+});
 
 function renderKnowledgeEditor(doc) {
   const reader = document.getElementById('knowledgeReader');
@@ -463,7 +569,10 @@ async function deleteKnowledgeDoc(id) {
 
 const showAddKnowledgeBtn = document.getElementById('showAddKnowledgeBtn');
 const addKnowledgeForm = document.getElementById('addKnowledgeForm');
-showAddKnowledgeBtn.addEventListener('click', () => { addKnowledgeForm.hidden = !addKnowledgeForm.hidden; });
+showAddKnowledgeBtn.addEventListener('click', () => {
+  addKnowledgeForm.hidden = !addKnowledgeForm.hidden;
+  document.getElementById('addWebsiteForm').hidden = true;
+});
 document.getElementById('cancelAddKnowledgeBtn').addEventListener('click', () => {
   addKnowledgeForm.hidden = true;
   addKnowledgeForm.reset();
@@ -793,7 +902,7 @@ async function renderMeetingDetail() {
       </div>
       <div id="meetingChatThread" class="chat-thread meeting-chat-thread"></div>
       <div class="chat-input-area">
-        <input type="text" id="meetingChatInput" placeholder="Ask about this meeting...">
+        <textarea id="meetingChatInput" class="chat-textarea" rows="1" placeholder="Ask about this meeting... (Shift+Enter for a new line)"></textarea>
         <button class="btn btn-primary btn-sm" id="meetingChatSendBtn">Send</button>
       </div>
     </div>
@@ -817,7 +926,11 @@ async function renderMeetingDetail() {
   const meetingChatSendBtn = document.getElementById('meetingChatSendBtn');
   if (meetingChatSendBtn) {
     meetingChatSendBtn.addEventListener('click', () => sendMeetingChatMessage(m));
-    meetingChatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMeetingChatMessage(m); });
+    meetingChatInput.addEventListener('keydown', (e) => {
+      if (!isSendKey(e)) return;
+      e.preventDefault();
+      sendFrom(meetingChatInput, () => sendMeetingChatMessage(m));
+    });
   }
 
   const recapBtn = document.getElementById('recapDraftBtn');
@@ -981,7 +1094,7 @@ function statementHtml(a) {
     <div class="work-facts">
       ${due ? `<div><b>Due:</b> ${escapeHtml(due)}</div>` : ''}
       ${s.deliverTo ? `<div><b>Deliver to:</b> ${escapeHtml(s.deliverTo)}</div>` : ''}
-      ${a.assignedBy ? `<div><b>Asked by:</b> ${escapeHtml(a.assignedBy === 'self' ? 'You volunteered' : a.assignedBy)}</div>` : ''}
+      ${a.assignedBy && !(a.source === 'manual' && a.assignedBy === 'self') ? `<div><b>Asked by:</b> ${escapeHtml(a.assignedBy === 'self' ? 'You volunteered' : a.assignedBy)}</div>` : ''}
     </div>
     ${s.unclear.length ? `<div class="detail-section-title">Still unclear: ask before you start</div>${workPoints(s.unclear.map(u => ({ text: u })), 'unclear')}` : ''}`;
 }
@@ -1010,7 +1123,7 @@ function askPanel(a) {
         ${thread.map(h => `<div class="msg ${h.role === 'user' ? 'user' : 'bot'}"><div class="msg-bubble">${h.role === 'user' ? escapeHtml(h.content) : replyHtml(h.content)}</div></div>`).join('')}
       </div>
       <div class="chat-input-area">
-        <input type="text" data-ask-input="${a.id}" placeholder="e.g. What exactly did they say about the format?">
+        <textarea data-ask-input="${a.id}" class="chat-textarea" rows="1" placeholder="e.g. What exactly did they say about the format? (Shift+Enter for a new line)"></textarea>
         <button class="btn btn-primary btn-sm" data-act="ask-send" data-id="${a.id}">Ask</button>
       </div>
     </div>`;
@@ -1108,7 +1221,8 @@ function workCard(a, mode) {
   const open = state.workExpanded.has(a.id);
   const due = dueLabel(a.statement);
   const me = state.currentUser ? state.currentUser.email.toLowerCase() : '';
-  const meta = [`From ${a.meetingTitle}`, a.meetingDate, due ? `Due ${due}` : null].filter(Boolean).join(' · ');
+  const manual = a.source === 'manual';
+  const meta = [manual ? 'Added by you' : `From ${a.meetingTitle}`, a.meetingDate, due ? `Due ${due}` : null].filter(Boolean).join(' · ');
 
   let actions;
   if (mode === 'unassigned') {
@@ -1119,6 +1233,15 @@ function workCard(a, mode) {
       <button class="btn btn-secondary btn-sm" data-act="got_it" data-id="${a.id}">Got it</button>
       <button class="btn btn-ghost btn-sm" data-act="ask" data-id="${a.id}">Ask about this</button>
       <button class="btn btn-ghost btn-sm" data-act="not_mine" data-id="${a.id}">Not mine</button>
+      ${mondayControls(a)}`;
+  } else if (manual && a.status === 'confirmed') {
+    // Your own task: no meeting to ask about or give it back to.
+    actions = `
+      <button class="btn btn-primary btn-sm" data-act="panel" data-panel="check" data-id="${a.id}">Check my work</button>
+      <button class="btn btn-secondary btn-sm" data-act="done" data-id="${a.id}">Mark done</button>
+      <button class="btn btn-ghost btn-sm" data-act="panel" data-panel="explain" data-id="${a.id}">Explain it back</button>
+      <button class="btn btn-ghost btn-sm" data-act="edit-task" data-id="${a.id}">Edit</button>
+      <button class="btn btn-ghost btn-sm" data-act="delete-task" data-id="${a.id}">Delete</button>
       ${mondayControls(a)}`;
   } else if (a.status === 'confirmed') {
     actions = `
@@ -1147,7 +1270,7 @@ function workCard(a, mode) {
           <div class="work-card-title">${escapeHtml(a.title)}</div>
           <div class="list-card-meta">${escapeHtml(meta)}</div>
         </div>
-        <div class="work-tags">${a.sample ? '<span class="tag tag-neutral">Sample</span>' : ''}${mode === 'mine' ? `${a.status !== 'done' ? phase2Tag(a) : ''}${WORK_STATUS[a.status] || ''}` : '<span class="tag tag-gold">Unassigned</span>'}</div>
+        <div class="work-tags">${a.sample ? '<span class="tag tag-neutral">Sample</span>' : ''}${manual ? '<span class="tag tag-neutral">Your task</span>' : ''}${manual && a.status !== 'done' && a.statement.due && a.statement.due < new Date().toISOString().slice(0, 10) ? '<span class="tag tag-red">Overdue</span>' : ''}${mode === 'mine' ? `${a.status !== 'done' ? phase2Tag(a) : ''}${manual && a.status === 'confirmed' ? '<span class="tag tag-blue">Open</span>' : (WORK_STATUS[a.status] || '')}` : '<span class="tag tag-gold">Unassigned</span>'}</div>
       </div>
       ${open ? `
         <div class="work-body">
@@ -1170,7 +1293,7 @@ function renderWork() {
 
   let html = section('Your work', open.length
     ? cards(open, 'mine')
-    : '<div class="card empty-state">Nothing open. When you\'re given work in a recorded meeting, it shows up here and in your Slack.</div>');
+    : '<div class="card empty-state">Nothing open. When you\'re given work in a recorded meeting, it shows up here and in your Slack. You can also add your own with + Add a task.</div>');
 
   if (unassigned.length) html += section('Unassigned, from meetings you attended', cards(unassigned, 'unassigned'));
 
@@ -1245,6 +1368,17 @@ document.getElementById('workContent').addEventListener('click', async (e) => {
     return;
   }
   if (act === 'explain-send' || act === 'check-send') return sendPhase2Check(act, id, el);
+  if (act === 'edit-task') return openTaskForm(state.work.mine.find(a => a.id === id));
+  if (act === 'delete-task') {
+    if (!confirm('Delete this task? This cannot be undone.')) return;
+    try {
+      await api(`/work/${id}`, { method: 'DELETE' });
+      replaceWorkItem(null, id);
+    } catch (err) {
+      alert(err.message);
+    }
+    return;
+  }
   if (act === 'delete-sample') {
     if (!confirm('Delete this sample?')) return;
     try {
@@ -1284,6 +1418,74 @@ document.getElementById('workContent').addEventListener('click', async (e) => {
   }
 });
 
+// ---- Add / edit your own task ----
+
+const taskForm = document.getElementById('taskForm');
+
+function openTaskForm(task) {
+  state.editingTaskId = task ? task.id : null;
+  const s = task ? task.statement : { outcome: '', mustHaves: [], avoid: [], due: '', deliverTo: '' };
+  const list = (points) => escapeHtml(points.map(p => p.text).join('\n'));
+  taskForm.innerHTML = `
+    <div class="work-panel-title" style="margin-bottom:10px;">${task ? 'Edit your task' : 'Add a task'}</div>
+    <label class="task-field"><span>Task</span>
+      <input type="text" name="title" maxlength="200" required placeholder="e.g. Write the onboarding checklist for new clients" value="${task ? escapeHtml(task.title) : ''}"></label>
+    <label class="task-field"><span>What does done look like? <em>(optional, but it's what Ombeni checks your work against)</em></span>
+      <textarea name="outcome" rows="2" maxlength="1000" placeholder="e.g. Every new client gets one page they can follow on their own.">${escapeHtml(s.outcome || '')}</textarea></label>
+    <div class="task-row">
+      <label class="task-field"><span>Must have <em>(one per line)</em></span>
+        <textarea name="mustHaves" rows="3" placeholder="Fits on one page&#10;Workspace access within 2 days">${list(s.mustHaves)}</textarea></label>
+      <label class="task-field"><span>Avoid <em>(one per line)</em></span>
+        <textarea name="avoid" rows="3" placeholder="No pricing">${list(s.avoid)}</textarea></label>
+    </div>
+    <div class="task-row">
+      <label class="task-field"><span>Due date</span><input type="date" name="due" value="${escapeHtml(s.due || '')}"></label>
+      <label class="task-field"><span>Deliver to</span><input type="text" name="deliverTo" maxlength="120" placeholder="e.g. Tyler Clark" value="${escapeHtml(s.deliverTo || '')}"></label>
+      <label class="task-field"><span>Asked by</span><input type="text" name="assignedBy" maxlength="120" placeholder="Leave empty if it's your own idea" value="${task && task.assignedBy && task.assignedBy !== 'self' ? escapeHtml(task.assignedBy) : ''}"></label>
+    </div>
+    ${task && ((task.checks || []).length || task.explained) ? '<div class="work-note">Saving changes clears the earlier Explain it back and Check my work results, since what counts as done may have changed.</div>' : ''}
+    <div class="work-actions" style="margin-top:10px;">
+      <button class="btn btn-primary btn-sm" type="submit">${task ? 'Save changes' : 'Add task'}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-task-cancel>Cancel</button>
+      <span class="work-note" data-task-status></span>
+    </div>`;
+  taskForm.hidden = false;
+  taskForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  taskForm.querySelector('[name="title"]').focus();
+}
+
+document.getElementById('addTaskBtn').addEventListener('click', () => {
+  if (!taskForm.hidden && !state.editingTaskId) { taskForm.hidden = true; return; }
+  openTaskForm(null);
+});
+
+taskForm.addEventListener('click', (e) => {
+  if (e.target.closest('[data-task-cancel]')) {
+    taskForm.hidden = true;
+    state.editingTaskId = null;
+  }
+});
+
+taskForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(taskForm).entries());
+  const status = taskForm.querySelector('[data-task-status]');
+  const button = taskForm.querySelector('button[type="submit"]');
+  const id = state.editingTaskId;
+  button.disabled = true;
+  status.textContent = 'Saving…';
+  try {
+    const { data } = await api(id ? `/work/${id}` : '/work', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    taskForm.hidden = true;
+    state.editingTaskId = null;
+    state.workExpanded.add(data.id);
+    replaceWorkItem(data, id || data.id);
+  } catch (err) {
+    status.textContent = err.message;
+    button.disabled = false;
+  }
+});
+
 async function sendPhase2Check(act, id, button) {
   let body;
   if (act === 'explain-send') {
@@ -1310,7 +1512,10 @@ async function sendPhase2Check(act, id, button) {
 }
 
 document.getElementById('workContent').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.dataset.askInput) sendWorkQuestion(e.target.dataset.askInput);
+  if (!isSendKey(e) || !e.target.dataset.askInput) return;
+  e.preventDefault();
+  const el = e.target;
+  sendFrom(el, () => sendWorkQuestion(el.dataset.askInput));
 });
 
 // ---------------- Clients ----------------
@@ -1634,7 +1839,9 @@ async function refreshSettings() {
     section.hidden = false;
     const { data: instructions } = await api('/system-instructions');
     document.getElementById('systemInstructionsInput').value = instructions.body || '';
+    instructionsSourceFile = '';
     updateSystemInstructionsMeta(instructions);
+    await refreshInstructionsHistory();
   } else {
     section.hidden = true;
   }
@@ -1687,8 +1894,71 @@ document.getElementById('addAdminForm').addEventListener('submit', async (e) => 
 function updateSystemInstructionsMeta(instructions) {
   const el = document.getElementById('systemInstructionsMeta');
   el.textContent = instructions.updatedAt
-    ? `Last updated ${new Date(instructions.updatedAt).toLocaleString()} by ${instructions.updatedBy || 'unknown'}`
+    ? `Last updated ${new Date(instructions.updatedAt).toLocaleString()} by ${instructions.updatedBy || 'unknown'}${instructions.source ? ` · ${instructions.source}` : ''}`
     : 'Not set yet — Ombeni AI is using its default behavior only.';
+}
+
+// Name of the file the instructions box was last filled from, until it's saved or edited by hand.
+let instructionsSourceFile = '';
+
+document.getElementById('uploadSystemInstructionsBtn').addEventListener('click', () => {
+  document.getElementById('systemInstructionsFile').click();
+});
+
+document.getElementById('systemInstructionsFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const note = document.getElementById('systemInstructionsFileNote');
+  const box = document.getElementById('systemInstructionsInput');
+  if (box.value.trim() && !confirm(`Replace the text in the box with the text from "${file.name}"? Nothing is saved until you click Save instructions.`)) return;
+  note.textContent = `Reading ${file.name}…`;
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    const { data } = await api('/system-instructions/extract', { method: 'POST', body: form });
+    box.value = data.text;
+    instructionsSourceFile = data.filename;
+    note.textContent = `Loaded from ${data.filename}. Check the text below, then click Save instructions.`;
+  } catch (err) {
+    note.textContent = `Couldn't read that file: ${err.message}`;
+  }
+});
+
+document.getElementById('systemInstructionsInput').addEventListener('input', () => {
+  if (instructionsSourceFile) instructionsSourceFile = `${instructionsSourceFile.replace(/ \(edited\)$/, '')} (edited)`;
+});
+
+async function refreshInstructionsHistory() {
+  const list = document.getElementById('systemInstructionsHistoryList');
+  const { data } = await api('/system-instructions/history');
+  if (!data.length) {
+    list.innerHTML = '<div class="muted" style="font-size:12px;">No earlier versions yet.</div>';
+    return;
+  }
+  list.innerHTML = data.map(v => `
+    <div class="card" style="padding:10px 14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <span style="font-size:12.5px;">${v.savedAt ? escapeHtml(new Date(v.savedAt).toLocaleString()) : 'Unknown date'} · ${escapeHtml(v.savedBy || 'unknown')}${v.source ? ` · <span class="muted">${escapeHtml(v.source)}</span>` : ''}</span>
+        <button class="btn btn-ghost btn-sm" data-restore-instructions="${escapeHtml(v.id)}">Restore</button>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:4px;white-space:pre-wrap;max-height:60px;overflow:hidden;">${escapeHtml((v.body || '(empty)').slice(0, 300))}</div>
+    </div>
+  `).join('');
+  list.querySelectorAll('[data-restore-instructions]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm('Make this version the current instructions? The current version will be kept in this list.')) return;
+      try {
+        const { data: restored } = await api(`/system-instructions/restore/${encodeURIComponent(btn.dataset.restoreInstructions)}`, { method: 'POST' });
+        document.getElementById('systemInstructionsInput').value = restored.body || '';
+        instructionsSourceFile = '';
+        updateSystemInstructionsMeta(restored);
+        await refreshInstructionsHistory();
+      } catch (err) {
+        alert(`Couldn't restore: ${err.message}`);
+      }
+    });
+  });
 }
 
 document.getElementById('saveSystemInstructionsBtn').addEventListener('click', async (e) => {
@@ -1696,8 +1966,11 @@ document.getElementById('saveSystemInstructionsBtn').addEventListener('click', a
   e.target.disabled = true;
   e.target.textContent = 'Saving…';
   try {
-    const { data } = await api('/system-instructions', { method: 'PUT', body: JSON.stringify({ body }) });
+    const { data } = await api('/system-instructions', { method: 'PUT', body: JSON.stringify({ body, sourceFile: instructionsSourceFile }) });
+    instructionsSourceFile = '';
+    document.getElementById('systemInstructionsFileNote').textContent = 'Saved. Type below, or upload a file to replace the text.';
     updateSystemInstructionsMeta(data);
+    await refreshInstructionsHistory();
   } catch (err) {
     alert(`Couldn't save: ${err.message}`);
   }

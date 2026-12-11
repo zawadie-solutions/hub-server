@@ -18,6 +18,9 @@ const slackService = require('../services/slackService');
 const authService = require('../services/authService');
 const calendarService = require('../services/calendarService');
 const { extractText } = require('../services/fileParser');
+const { scrapeWebsite } = require('../services/websiteScraper');
+const { rateLimit } = require('../../../lib/ai/guardrails');
+const { sanitizeChatMessages, aiRateLimit } = require('../services/chatGuard');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
@@ -204,7 +207,7 @@ router.delete('/meetings/:id', requireAdmin, (req, res) => {
   res.json({ success: true });
 });
 
-router.post('/meetings/:id/analyze', async (req, res) => {
+router.post('/meetings/:id/analyze', aiRateLimit, async (req, res) => {
   try {
     const meeting = store.getMeeting(req.params.id);
     if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
@@ -224,7 +227,7 @@ router.post('/meetings/:id/analyze', async (req, res) => {
 
 // A recap email to the client, saved as a draft in the person's own Gmail for
 // them to review and send. Only for client meetings they attended.
-router.post('/meetings/:id/recap-draft', async (req, res) => {
+router.post('/meetings/:id/recap-draft', aiRateLimit, async (req, res) => {
   try {
     const meeting = store.getMeeting(req.params.id);
     if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
@@ -294,6 +297,55 @@ router.post('/knowledge', requireAdmin, upload.single('file'), async (req, res) 
   }
 });
 
+// Add a whole website: crawls it (same site only, see services/websiteScraper.js)
+// and saves the text as one knowledge document that remembers its address, so
+// it can be re-read later. Admins only, and a few times per 10 minutes at most.
+const scrapeLimit = rateLimit({ windowMs: 10 * 60_000, max: 5, keyOf: req => req.appSession?.user?.email, message: 'Too many website reads. Please wait a few minutes and try again.' });
+
+function websiteSummary(result) {
+  return {
+    pages: result.pages.length,
+    skipped: result.skipped.slice(0, 20),
+    flagged: result.flagged.slice(0, 20),
+    truncated: result.truncated,
+    robotsBlocked: result.robotsBlocked
+  };
+}
+
+function websiteSource(result, user) {
+  return { type: 'website', url: result.url, site: result.site, scrapedAt: new Date().toISOString(), scrapedBy: user, pages: result.pages.length };
+}
+
+router.post('/knowledge/website', requireAdmin, scrapeLimit, async (req, res) => {
+  const user = req.appSession.user.name;
+  try {
+    const result = await scrapeWebsite(req.body.url, { maxPages: req.body.maxPages });
+    if (!result.body.trim()) return res.status(400).json({ success: false, error: 'No readable text was found on that website.' });
+    const title = (req.body.title || '').trim() || `Website: ${result.site}`;
+    const doc = knowledgeStore.addDocument({ title, body: result.body, source: websiteSource(result, user) });
+    store.logActivity({ user, action: `Added website "${result.site}" to the knowledge base (${result.pages.length} pages${result.flagged.length ? `, ${result.flagged.length} suspicious line(s) left out` : ''})`, source: 'Knowledge base' });
+    res.json({ success: true, data: { doc, report: websiteSummary(result) } });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/knowledge/:id/rescrape', requireAdmin, scrapeLimit, async (req, res) => {
+  const user = req.appSession.user.name;
+  const existing = knowledgeStore.getDocument(req.params.id);
+  if (!existing) return res.status(404).json({ success: false, error: 'Document not found' });
+  if (!existing.source || existing.source.type !== 'website') return res.status(400).json({ success: false, error: 'Only website documents can be re-read' });
+  try {
+    const result = await scrapeWebsite(existing.source.url, { maxPages: req.body.maxPages || existing.source.pages });
+    if (!result.body.trim()) return res.status(400).json({ success: false, error: 'No readable text was found on that website.' });
+    const doc = knowledgeStore.updateDocument(existing.id, { body: result.body, source: websiteSource(result, user) });
+    store.logActivity({ user, action: `Re-read website "${result.site}" for the knowledge base (${result.pages.length} pages)`, source: 'Knowledge base' });
+    res.json({ success: true, data: { doc, report: websiteSummary(result) } });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 router.put('/knowledge/:id', requireAdmin, (req, res) => {
   const { title, body } = req.body;
   const doc = knowledgeStore.updateDocument(req.params.id, { title, body });
@@ -314,7 +366,7 @@ router.delete('/knowledge/:id', requireAdmin, (req, res) => {
 
 // Extracts text from a file attached to an Ask Ombeni message. This does NOT
 // save into the knowledge base — it's one-off context for a single question.
-router.post('/chat/attachment', upload.single('file'), async (req, res) => {
+router.post('/chat/attachment', aiRateLimit, upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: 'No file provided' });
     const text = await extractText(req.file);
@@ -324,12 +376,12 @@ router.post('/chat/attachment', upload.single('file'), async (req, res) => {
   }
 });
 
-router.post('/chat', async (req, res) => {
+router.post('/chat', aiRateLimit, async (req, res) => {
   try {
-    const { messages, meetingId } = req.body;
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ success: false, error: 'messages array is required' });
-    }
+    const { meetingId } = req.body;
+    const checked = sanitizeChatMessages(req.body.messages);
+    if (checked.error) return res.status(400).json({ success: false, error: checked.error });
+    const messages = checked.messages;
 
     // Chat answers must be accurate, not just "recently fresh" — unlike the
     // Meetings/Upcoming list views, always pull a live snapshot before
@@ -416,8 +468,55 @@ router.get('/system-instructions', requireAdmin, (req, res) => {
 });
 
 router.put('/system-instructions', requireAdmin, (req, res) => {
-  const data = systemInstructions.set(req.body.body || '', req.appSession.user.name);
-  store.logActivity({ user: req.appSession.user.name, action: 'Updated Ombeni AI system instructions', source: 'Settings' });
+  try {
+    // Where the text came from: typed in, or read from an uploaded file (the name only).
+    const fromFile = typeof req.body.sourceFile === 'string' ? req.body.sourceFile.slice(0, 200) : '';
+    const source = fromFile ? `Uploaded file: ${fromFile}` : 'Typed in Settings';
+    const data = systemInstructions.set(req.body.body || '', req.appSession.user.name, source);
+    store.logActivity({ user: req.appSession.user.name, action: `Updated Ombeni AI system instructions (${source})`, source: 'Settings' });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// Reads the text out of an uploaded PDF or Word file so an admin can check it
+// before saving it as the instructions. Nothing is saved here.
+const instructionsUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+router.post('/system-instructions/extract', requireAdmin, (req, res, next) => {
+  instructionsUpload.single('file')(req, res, (err) => {
+    if (err) {
+      const msg = err.code === 'LIMIT_FILE_SIZE' ? 'That file is over 5 MB' : err.message;
+      return res.status(400).json({ success: false, error: msg });
+    }
+    next();
+  });
+}, async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: 'No file provided' });
+    const ext = (req.file.originalname.match(/\.[^.]+$/) || [''])[0].toLowerCase();
+    if (ext !== '.pdf' && ext !== '.docx') {
+      return res.status(400).json({ success: false, error: 'Upload a PDF or Word (.docx) file' });
+    }
+    const text = await extractText(req.file);
+    if (!text) return res.status(400).json({ success: false, error: 'No text could be read from that file. Is it a scanned image?' });
+    if (text.length > systemInstructions.MAX_LENGTH) {
+      return res.status(400).json({ success: false, error: `That file has ${text.length.toLocaleString()} characters of text; instructions are limited to ${systemInstructions.MAX_LENGTH.toLocaleString()}` });
+    }
+    res.json({ success: true, data: { filename: req.file.originalname, text } });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+router.get('/system-instructions/history', requireAdmin, (req, res) => {
+  res.json({ success: true, data: systemInstructions.history() });
+});
+
+router.post('/system-instructions/restore/:id', requireAdmin, (req, res) => {
+  const data = systemInstructions.restore(req.params.id, req.appSession.user.name);
+  if (!data) return res.status(404).json({ success: false, error: 'That version is no longer kept' });
+  store.logActivity({ user: req.appSession.user.name, action: 'Restored an earlier version of the Ombeni AI system instructions', source: 'Settings' });
   res.json({ success: true, data });
 });
 

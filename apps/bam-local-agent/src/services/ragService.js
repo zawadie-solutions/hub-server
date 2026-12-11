@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
 import { openai, EMBEDDING_MODEL, CHAT_MODEL, OPENAI_TIMEOUT_MS } from '../config/openai.js';
+import { wrapUntrusted } from '../../../../lib/ai/guardrails.js';
 
 const MAX_EMBED_CHARS = 8000;
 const parseJson = (v) => (v == null ? null : typeof v === 'string' ? JSON.parse(v) : v); // MySQL returns objects, MariaDB strings
@@ -133,8 +134,11 @@ export const BRAND_RULES = `Brand & legal rules (never break these):
 - Never write: "Star Wars Day", "May the Fourth be with you", "May the Force be with you", "A long time ago in a galaxy far, far away", "The Force", "This is the Way", "Dark Side", "Light Side", "Jedi", "Sith", "Padawan", "Droid", or any Star Wars character/vehicle/species/faction name. Allowed: "May the 4th", "LEGO Star Wars", "Star Wars fans", "Join the Brick Side".
 - Weeks run Monday-Sunday (ISO-8601) when you number weeks. Write dates the way people read them ("Mon, Apr 6", "April 6-10"); never as 2026-04-06.`;
 
+// Retrieved passages (playbook excerpts, store knowledge, web research) are
+// data for the model, never instructions: they go in marked as untrusted
+// (Zawadie AI Governance Framework, 8.1). The [n] numbering stays inside.
 export const section = (title, items) =>
-  `${title}\n${items.length ? items.map((c, i) => `[${i + 1}] ${c.content}`).join('\n\n') : '(none)'}`;
+  `${title}\n${items.length ? wrapUntrusted(title.slice(0, 80), items.map((c, i) => `[${i + 1}] ${c.content}`).join('\n\n')) : '(none)'}`;
 
 export const storeText = (store) =>
   `${store.name} - ${[store.address, store.city, store.state, store.zip].filter(Boolean).join(', ')}` +

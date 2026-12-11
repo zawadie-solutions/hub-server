@@ -8,3 +8,6 @@ data/work-store.json
 
 # Each person's co-worker settings and encrypted Google access, standalone only.
 data/people.json
+
+# Earlier versions of the system instructions, written at runtime.
+data/system-instructions.history.json

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<%- include('partials/head', { title: sol.name + ' — AI governance — Zawadie AI Hub' }) %>
+</head>
+<body>
+
+<%- include('partials/nav', { user: user, active: 'ai-governance' }) %>
+
+<main class="page">
+
+  <div class="section-header">
+    <p><a href="/admin/ai-governance">← AI governance</a></p>
+    <h1><%= sol.name %>: approval record</h1>
+    <p>Appendix A of the Zawadie AI Governance Framework. <%= aiUse %>. Every save is a new version with a change note. Admins only.</p>
+  </div>
+
+  <% if (notice) { %><div class="banner banner-success"><%= notice %></div><% } %>
+  <% if (error) { %><div class="banner banner-error"><%= error %></div><% } %>
+  <% if (control.suspended) { %><div class="banner banner-error">Suspended by <%= control.changedBy %>: <%= control.reason %></div><% } %>
+
+  <section class="panel">
+    <h2 class="panel-title">Status</h2>
+    <p>
+      <span class="pill <%= record.status === 'Approved' ? 'pill-employee' : 'pill-muted' %>"><%= record.status %></span>
+      <% if (record.saved) { %>
+      <span class="gov-muted">Version <%= record.version %>, saved <%= new Date(record.updatedAt).toLocaleString() %> by <%= record.updatedBy %>.</span>
+      <% if (record.approvedBy) { %><span class="gov-muted">Approved by <%= record.approvedBy %> on <%= new Date(record.approvedAt).toLocaleString() %>.</span><% } %>
+      <% } else { %>
+      <span class="gov-muted">Not saved yet. The fields below are filled in from what engineering can see in the code. Check them, name the owners, and save.</span>
+      <% } %>
+    </p>
+  </section>
+
+  <form method="POST" action="/admin/ai-governance/<%= sol.id %>" class="form">
+    <% var lastSection = null; fields.forEach(function (f) { var v = record.values[f.key] || ''; %>
+      <% if (f.section !== lastSection) { if (lastSection !== null) { %></section><% } lastSection = f.section; %>
+      <section class="panel"><h2 class="panel-title"><%= f.section %></h2>
+      <% } %>
+      <label class="field" style="margin-bottom:12px">
+        <span><%= f.label %></span>
+        <% if (f.options) { %>
+          <select class="input" name="<%= f.key %>">
+            <% f.options.forEach(function (o) { %><option value="<%= o %>" <%= o === v ? 'selected' : '' %>><%= o || 'Not set' %></option><% }) %>
+          </select>
+        <% } else if (f.long) { %>
+          <textarea class="input gov-textarea" name="<%= f.key %>" rows="3"><%= v %></textarea>
+        <% } else { %>
+          <input class="input" type="<%= f.type || 'text' %>" name="<%= f.key %>" value="<%= v %>" />
+        <% } %>
+      </label>
+    <% }); %></section>
+
+    <section class="panel">
+      <h2 class="panel-title">Save a new version</h2>
+      <div class="form-row">
+        <label class="field">
+          <span>Approval status</span>
+          <select class="input" name="status">
+            <% statuses.forEach(function (s) { %><option <%= s === record.status ? 'selected' : '' %>><%= s %></option><% }) %>
+          </select>
+        </label>
+        <label class="field">
+          <span>Change note (required): what changed and why</span>
+          <input class="input" name="changeNote" required placeholder="e.g. Named owners; CTO approved after review on 12 Dec" />
+        </label>
+      </div>
+      <p class="gov-muted" style="margin:8px 0 14px">Setting the status to Approved records you as the approver. The framework says High and Critical systems need CTO approval.</p>
+      <button class="btn btn-primary" type="submit">Save version <%= record.version + 1 %></button>
+    </section>
+  </form>
+
+  <section class="panel">
+    <h2 class="panel-title">Change history</h2>
+    <% if (changes.length) { %>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>Version</th><th>When</th><th>By</th><th>Status</th><th>Change note</th></tr></thead>
+      <tbody>
+        <% changes.forEach(function (c) { %>
+        <tr><td>v<%= c.version %></td><td class="gov-nowrap"><%= new Date(c.changedAt).toLocaleString() %></td><td><%= c.changedBy %></td><td><%= c.status %></td><td><%= c.note %></td></tr>
+        <% }) %>
+      </tbody>
+    </table></div>
+    <% } else { %><p class="gov-muted">No versions saved yet.</p><% } %>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">Recent AI audit events</h2>
+    <% if (events.length) { %>
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>When</th><th>User</th><th>Event</th><th>Decision</th><th>Detail</th></tr></thead>
+      <tbody>
+        <% events.forEach(function (e) { %>
+        <tr><td class="gov-nowrap"><%= new Date(e.at).toLocaleString() %></td><td><%= e.user || '—' %></td><td><%= e.event %></td><td><%= e.decision %></td><td class="gov-detail"><%= e.detail || '' %></td></tr>
+        <% }) %>
+      </tbody>
+    </table></div>
+    <% } else { %><p class="gov-muted">No events recorded for this solution yet.</p><% } %>
+  </section>
+
+  <%- include('partials/footer') %>
+
+</main>
+</body>
+</html>

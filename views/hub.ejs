@@ -56,11 +56,16 @@
     <% solutions.forEach(function (sol) { %>
     <a class="solution-card" data-status="<%= sol.status %>" data-category="<%= sol.category.toLowerCase() %>"
        data-search="<%= (sol.name + ' ' + sol.category + ' ' + sol.description).toLowerCase() %>"
-       href="<%= sol.externalUrl || '/' + sol.id + '/' %>"<% if (sol.externalUrl) { %> target="_blank" rel="noopener"<% } %>>
+       href="<%= sol.suspended ? '/' + sol.id + '/' : (sol.externalUrl || '/' + sol.id + '/') %>"<% if (sol.externalUrl && !sol.suspended) { %> target="_blank" rel="noopener"<% } %>>
       <div class="solution-card-top">
         <div class="solution-icon"><%- include('partials/icon', { name: sol.icon }) %></div>
+        <% if (sol.suspended) { %>
+        <span class="status-pill status-pill-off">
+          <span class="status-dot"></span>Suspended
+        <% } else { %>
         <span class="status-pill status-pill-<%= sol.status === 'available' ? 'ok' : 'dev' %>">
           <span class="status-dot"></span><%= sol.status === 'available' ? 'Available' : 'In development' %>
+        <% } %>
         </span>
       </div>
       <div>
