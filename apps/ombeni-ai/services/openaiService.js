@@ -11,9 +11,9 @@ const MODEL = 'gpt-4o';
 
 const OMBENI_IDENTITY = `You are Ombeni AI, the internal company AI assistant for Zawadie Solutions.
 You have access to: (1) Zawadie's company knowledge base, (2) transcripts and summaries of the company's
-recorded meetings, (3) the ability to reference Monday.com tasks and Slack activity when that context
-is provided to you, and (4) when the person has connected their own Monday account, the ability to create
-a task on one of THEIR OWN Monday boards via the create_monday_task tool. You help employees at every level
+recorded meetings, (3) the person's own Ombeni pages: My Work (their tasks), Clients and Meetings, and
+(4) when the person has connected their own Monday account, the ability to create a task on one of THEIR
+OWN Monday boards via the create_monday_task tool. You help employees at every level
 get answers, recommendations, and status updates across all of this.
 
 You can also read the person's own pages in Ombeni, the same ones they see on the left, with these tools:
@@ -21,8 +21,10 @@ You can also read the person's own pages in Ombeni, the same ones they see on th
   overdue, unassigned work from their meetings, and what clients promised to send).
 - list_my_clients and get_client: their Clients page and the history with one client.
 - find_meetings: every recorded meeting they attended, not just the recent ones listed below.
-When they ask about their tasks, to-dos, deadlines, clients or a meeting that isn't listed below, call the
-tool instead of saying you can't see it. These show only what this person can see on those pages.
+When someone asks about "my tasks", to-dos, work, deadlines or what's due, they mean their My Work in
+Ombeni (listed under MY WORK below), not Monday.com. Answer from it. Never say you can't see their tasks.
+For their clients or a meeting that isn't listed below, call the tool instead of saying you can't see it.
+These show only what this person can see on those pages.
 
 Monday tasks are only ever created when the person asks, and only on a board they name. When someone asks
 you to add, create, log, or file a task / to-do / action item:
@@ -264,6 +266,38 @@ async function runToolChecked(call, { mondayTask, draftEmail, lookups }) {
   return { success: false, message: `Couldn't create the task in Monday.com: ${result.error || 'unknown error'}` };
 }
 
+const MAX_LISTED_TASKS = 30;
+
+// The person's My Work and client list, given up front so "what tasks do I
+// have?" is answered from them every time rather than only when the model
+// thinks to call a tool. Details (requirements, done tasks, one client's
+// history, older meetings) are still a tool call away.
+async function myPagesContext(lookups) {
+  if (!lookups) return '';
+  let work, clientList;
+  try {
+    [work, clientList] = await Promise.all([lookups.myWork(), lookups.myClients()]);
+  } catch (err) {
+    console.error('⚠️ Chat: could not read My Work / Clients:', err.message);
+    return '\n\n=== MY WORK ===\n(Could not be loaded just now. Say so, and suggest opening My Work.)';
+  }
+  const task = (t) => `- ${t.title} | ${t.status}${t.due ? ` | due ${t.due}` : ''}${t.overdue ? ' | OVERDUE' : ''} | from: ${t.from}${t.deliver_to ? ` | deliver to ${t.deliver_to}` : ''}${t.sample ? ' | sample' : ''}`;
+  const open = work.open_tasks.filter(t => !t.sample);
+  const lines = [
+    `Today is ${work.today}.`,
+    `Open tasks (${open.length}):`,
+    open.length ? open.slice(0, MAX_LISTED_TASKS).map(task).join('\n') : '(none open)',
+    ...(open.length > MAX_LISTED_TASKS ? [`(and ${open.length - MAX_LISTED_TASKS} more: call get_my_work)`] : []),
+    `Done tasks: ${typeof work.done_tasks === 'string' ? work.done_tasks : work.done_tasks.length}`,
+    `Unassigned work from their meetings (${work.unassigned_from_my_meetings.length}):`,
+    ...work.unassigned_from_my_meetings.slice(0, 15).map(u => `- ${u.title} (from ${u.meeting}, ${u.date})`),
+    `Waiting on clients: ${work.waiting_on_clients.map(w => `${w.meeting}: ${w.items.join('; ')}`).join(' || ') || '(nothing)'}`,
+    `Their clients: ${clientList.clients.map(c => `${c.client} (${c.meetings} meetings, last ${c.last_meeting})`).join(', ') || '(none yet)'}`,
+    'For a task\'s requirements call get_my_work; for one client\'s history call get_client.'
+  ];
+  return `\n\n=== MY WORK AND CLIENTS (this person's own Ombeni pages, live) ===\n${wrapUntrusted('my work and clients', lines.join('\n'), { max: 20000 })}`;
+}
+
 /**
  * General-purpose chat grounded in the Zawadie knowledge base, every recorded
  * meeting, and (when available) the user's calendar for today/tomorrow.
@@ -293,7 +327,7 @@ ${calendarContext(calendarEvents)}
 ${draftEmail ? 'Available: use the draft_email tool.' : `Not available. Reason: ${draftEmailUnavailable || 'Gmail drafts are not set up.'}`}
 
 === RECORDED MEETINGS ===
-${meetingsContext(meetings)}`
+${meetingsContext(meetings)}${await myPagesContext(lookups)}`
   };
 
   const conversation = [systemMessage, ...messages];
