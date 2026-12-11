@@ -1,4 +1,5 @@
 const express = require('express');
+const chatData = require('../services/chatData');
 const multer = require('multer');
 const router = express.Router();
 
@@ -440,7 +441,9 @@ router.post('/chat', aiRateLimit, async (req, res) => {
       mondayTask: (await mondayAuth.tokenFor(currentEmail(req))) ? (args) => myMonday.createMyTask(currentEmail(req), args) : null,
       // Drafts in their own Gmail, only if they allowed it; otherwise the
       // exact reason, so Ombeni can say what to do.
-      ...gmailService.draftOptions(tokens, currentEmail(req))
+      ...gmailService.draftOptions(tokens, currentEmail(req)),
+      // Their own My Work, Clients and Meetings pages, read-only.
+      lookups: currentEmail(req) ? chatData.forUser(currentEmail(req), (m) => isAuthorized(req, m)) : null
     });
 
     res.json({ success: true, reply, sourcesUsed });

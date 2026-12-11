@@ -13,6 +13,10 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[c]);
 
+  // **bold** shows as bold rather than stray asterisks. Runs on text that's
+  // already escaped, so it can only ever add <strong>.
+  const bold = (escaped) => escaped.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+
   const isGmailDraft = (url) => /^https:\/\/mail\.google\.com\/mail\/[^\s]*#drafts/.test(url);
 
   function replyHtml(text) {
@@ -22,14 +26,14 @@
     let m;
     LINK_RE.lastIndex = 0;
     while ((m = LINK_RE.exec(src))) {
-      out.push(escapeHtml(src.slice(last, m.index)));
+      out.push(bold(escapeHtml(src.slice(last, m.index))));
       const url = m[2] || m[3];
       let label = (m[1] || '').trim() || url;
       if (isGmailDraft(url) && (label === url || GENERIC_LABEL.test(label))) label = DRAFT_LINK_TEXT;
       out.push(`<a class="reply-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
       last = LINK_RE.lastIndex;
     }
-    out.push(escapeHtml(src.slice(last)));
+    out.push(bold(escapeHtml(src.slice(last))));
     return out.join('');
   }
 
