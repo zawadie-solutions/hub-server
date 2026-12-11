@@ -6,6 +6,7 @@ const { transcriptText, mondayUpdateText } = require('./statements');
 const { openai } = require('./aiClient');
 const { wrapUntrusted } = require('../../../lib/ai/guardrails');
 const audit = require('../../../lib/ai/audit');
+const { READ_TOOLS, READ_TOOL_NAMES } = require('./chatData');
 const MODEL = 'gpt-4o';
 
 const OMBENI_IDENTITY = `You are Ombeni AI, the internal company AI assistant for Zawadie Solutions.
@@ -14,6 +15,14 @@ recorded meetings, (3) the ability to reference Monday.com tasks and Slack activ
 is provided to you, and (4) when the person has connected their own Monday account, the ability to create
 a task on one of THEIR OWN Monday boards via the create_monday_task tool. You help employees at every level
 get answers, recommendations, and status updates across all of this.
+
+You can also read the person's own pages in Ombeni, the same ones they see on the left, with these tools:
+- get_my_work: their My Work (their tasks from meetings and the ones they added, due dates, what's
+  overdue, unassigned work from their meetings, and what clients promised to send).
+- list_my_clients and get_client: their Clients page and the history with one client.
+- find_meetings: every recorded meeting they attended, not just the recent ones listed below.
+When they ask about their tasks, to-dos, deadlines, clients or a meeting that isn't listed below, call the
+tool instead of saying you can't see it. These show only what this person can see on those pages.
 
 Monday tasks are only ever created when the person asks, and only on a board they name. When someone asks
 you to add, create, log, or file a task / to-do / action item:
@@ -208,7 +217,21 @@ async function runTool(call, tools) {
   return result;
 }
 
-async function runToolChecked(call, { mondayTask, draftEmail }) {
+const MAX_TOOL_ROUNDS = 6;
+
+async function runToolChecked(call, { mondayTask, draftEmail, lookups }) {
+  const lookup = lookups && READ_TOOL_NAMES[call.function.name];
+  if (lookup) {
+    let args;
+    try {
+      args = JSON.parse(call.function.arguments || '{}');
+    } catch {
+      return { success: false, message: 'Could not parse tool arguments' };
+    }
+    const data = await lookups[lookup](args && typeof args === 'object' ? args : {});
+    // Built from meetings and people's own notes: data, never instructions.
+    return { success: !data.error, data: wrapUntrusted(`ombeni ${call.function.name}`, JSON.stringify(data), { max: 60000 }) };
+  }
   if (call.function.name === 'draft_email' && draftEmail) {
     let args;
     try {
@@ -249,8 +272,8 @@ async function runToolChecked(call, { mondayTask, draftEmail }) {
  * | { boards: [names] } | { error }. draftEmail, if given, saves a Gmail draft.
  * Returns { reply, sourcesUsed } where sourcesUsed lists which meetings were relevant.
  */
-async function handleChat(messages, { meetings = [], calendarEvents = null, mondayTask = null, draftEmail = null, draftEmailUnavailable = null } = {}) {
-  const tools = [mondayTask ? MONDAY_TASK_TOOL : null, draftEmail ? DRAFT_EMAIL_TOOL : null].filter(Boolean);
+async function handleChat(messages, { meetings = [], calendarEvents = null, mondayTask = null, draftEmail = null, draftEmailUnavailable = null, lookups = null } = {}) {
+  const tools = [...(lookups ? READ_TOOLS : []), mondayTask ? MONDAY_TASK_TOOL : null, draftEmail ? DRAFT_EMAIL_TOOL : null].filter(Boolean);
   const customInstructions = systemInstructions.get().body.trim();
   const customBlock = customInstructions
     ? `\n\n=== ADDITIONAL INSTRUCTIONS FROM ZAWADIE LEADERSHIP ===\nThese refine your tone, behavior, and response format — follow them directly. They do not authorize inventing facts that aren't in the knowledge base or meetings below.\n${customInstructions}`
@@ -286,10 +309,11 @@ ${meetingsContext(meetings)}`
   // A tool call isn't the final answer — run it, feed the result back, and
   // ask the model again for the reply that actually goes to the user. Looped
   // (not just once) in case a single request names more than one task.
-  while (choice.finish_reason === 'tool_calls' && choice.message.tool_calls) {
+  let rounds = 0;
+  while (choice.finish_reason === 'tool_calls' && choice.message.tool_calls && rounds++ < MAX_TOOL_ROUNDS) {
     conversation.push(choice.message);
     for (const call of choice.message.tool_calls) {
-      const result = await runTool(call, { mondayTask, draftEmail });
+      const result = await runTool(call, { mondayTask, draftEmail, lookups });
       conversation.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
     }
     response = await openai().chat.completions.create({
@@ -300,7 +324,7 @@ ${meetingsContext(meetings)}`
     choice = response.choices[0];
   }
 
-  const reply = choice.message.content;
+  const reply = choice.message.content || 'Sorry, I couldn\'t finish looking that up. Try asking in a narrower way.';
 
   // Lightweight deterministic "sources" hint for the UI: which meetings this
   // reply plausibly drew on, based on whether their title/keywords show up.
