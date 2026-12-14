@@ -1,8 +1,9 @@
 import {
   generateEmbedding, findRelevantContext, getStoreProfile, generateCompletion, completeWithBrandCheck, activePlaybook,
   resultMeta, previousSection, section, storeText, longDate, str, pastDates, BRAND_RULES, isEventPlanRequest,
-  generateEventPlan, generateMarketingPlan
+  generateEventPlan, generateMarketingPlan, groupSection, ADULT_RULES
 } from './ragService.js';
+import { isAdultRequest } from './monitoring.js';
 import { eventPlanText } from '../utils/slackFormatter.js';
 
 /* ---------- Routing: what does the user actually want? ---------- */
@@ -80,14 +81,15 @@ ${section('A) LOCAL DATA', by('local'))}
 
 ${section('B) PLAYBOOK KEY FACTS', by('facts'))}
 
-${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}`;
+${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}${await groupSection(locationId)}${isAdultRequest(`${query}\n${previous?.question ?? ''}`) ? `\n\n${ADULT_RULES}` : ''}`;
   return { store, playbook, context, contextText };
 }
 
 const SOURCES = `You are given context:
 A) LOCAL DATA for this store - authoritative for its address, audience, schools, community and local events.
 B) PLAYBOOK KEY FACTS - verified, authoritative for campaign names, goals, targets, promos, dates and rules.
-C) PLAYBOOK EXCERPTS - raw PDF text, can be fragmented. Use it only for detail. If it conflicts with B, B wins. Never take a number from C.`;
+C) PLAYBOOK EXCERPTS - raw PDF text, can be fragmented. Use it only for detail. If it conflicts with B, B wins. Never take a number from C.
+G) LOCAL GROUPS (when present) - organisations near the store that a person has reviewed. Use these names when asked who to reach out to; never invent others.`;
 
 const address = (s) => [s.address, `${s.city}, ${s.state} ${s.zip ?? ''}`.trim()].filter(Boolean).join(', ');
 const list = (v, n, max = 220) => (Array.isArray(v) ? v : []).map((x) => str(x, max)).filter(Boolean).slice(0, n);
@@ -288,7 +290,11 @@ export async function generateLocalizedResult(userQuery, locationId, { mode = 'a
       result.pieces = writing.content.pieces;
       result.notes = writing.content.notes;
     }
-    result.follow_ups = [
+    result.follow_ups = result.adult ? [
+      !route.deliverables.some((d) => d.kind === 'email') && 'Draft an invitation email to a local group for this adult event',
+      !route.deliverables.some((d) => d.kind === 'social_post') && 'Write an Instagram and Facebook post announcing this event',
+      'Write a reminder text for the adults who signed up'
+    ].filter(Boolean).slice(0, 3) : [
       !route.deliverables.some((d) => d.kind === 'email') && 'Draft the partner outreach email for this event',
       !route.deliverables.some((d) => d.kind === 'social_post') && 'Write an Instagram and Facebook post announcing this event',
       'Write a reminder text for families who signed up'

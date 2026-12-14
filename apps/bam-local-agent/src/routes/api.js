@@ -6,7 +6,7 @@ import { requireAdminKey, requireTeamKey, sessionInfo } from '../middleware/auth
 import { askMeta, askQuestion } from '../controllers/askController.js';
 import {
   health, getOverview, uploadPlaybook, getJobStatus, getPlaybooks, activatePlaybook, deactivatePlaybook,
-  addKnowledge, deleteKnowledge, testQuery, addStore, researchStore, patchStore, removeStore, reviewKnowledge
+  addKnowledge, deleteKnowledge, testQuery, addStore, researchStore, patchStore, removeStore, reviewKnowledge, patchGroup
 } from '../controllers/adminController.js';
 
 /* ---------- JSON API (mounted at /api) ---------- */
@@ -37,6 +37,7 @@ router.delete('/admin/stores/:id', removeStore);
 router.post('/admin/knowledge', addKnowledge);
 router.delete('/admin/knowledge/:id', deleteKnowledge);
 router.patch('/admin/knowledge/:id/review', reviewKnowledge);
+router.patch('/admin/groups/:id', patchGroup);
 router.post('/admin/query', testQuery);
 
 export default router;
