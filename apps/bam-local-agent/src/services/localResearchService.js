@@ -10,6 +10,11 @@ import pool from '../config/db.js';
 import { openai, CHAT_MODEL, OPENAI_API_KEY } from '../config/openai.js';
 import { generateEmbeddings } from './ragService.js';
 import { withTimeout } from '../utils/timeout.js';
+import { cleanUrl, urlExists, verifySources, textAndSources } from './sources.js';
+import { planRefresh } from './monitoring.js';
+import { researchGroups, GROUP_TIMEOUT_MS } from './groupService.js';
+
+export { cleanUrl, urlExists, verifySources };
 
 export const AUTO_SOURCE = 'auto-research';                 // metadata.source on every chunk written here
 const RESEARCH_MODEL = process.env.OPENAI_RESEARCH_MODEL || CHAT_MODEL;
@@ -54,18 +59,6 @@ function userPrompt(store) {
 
 /* ---------- model calls ---------- */
 
-function textAndSources(response) {
-  const text = response.output_text
-    ?? (response.output || []).flatMap((o) => o.content || []).filter((c) => c.type === 'output_text').map((c) => c.text).join('');
-  const urls = [];
-  for (const item of response.output || []) {
-    for (const c of item.content || []) {
-      for (const a of c.annotations || []) if (a.type === 'url_citation' && a.url && !urls.includes(a.url)) urls.push(a.url);
-    }
-  }
-  return { text, sources: urls };
-}
-
 /** Researches with live web search when the account allows it, otherwise falls back to the model's own knowledge. */
 async function callModel(store) {
   try {
@@ -92,16 +85,6 @@ const clean = (v) => {
   if (v && typeof v === 'object') v = Object.values(v).filter((x) => typeof x === 'string').join(' - ');
   return typeof v === 'string' ? v.replace(/\s+/g, ' ').replace(/[*_`#]+/g, '').trim().slice(0, MAX_CHUNK_CHARS) : '';
 };
-
-/** "https://site/page?utm_source=openai" -> "https://site/page"; anything that isn't an http(s) URL -> null. */
-export function cleanUrl(u) {
-  try {
-    const url = new URL(String(u).trim());
-    if (!/^https?:$/.test(url.protocol)) return null;
-    for (const k of [...url.searchParams.keys()]) if (/^utm_/i.test(k)) url.searchParams.delete(k);
-    return url.toString().replace(/\?$/, '');
-  } catch { return null; }
-}
 
 // An entry is { text, sources: [] } (or, from older prompts, a plain string).
 const entry = (v) => {
@@ -131,44 +114,11 @@ export function parseResearch(text) {
 /* ---------- storage ---------- */
 
 async function setStatus(locationId, status, error = null) {
-  const done = status === 'done';
+  const done = status === 'done';   // `error` on a done run is a note: something minor did not finish
   await pool.execute(
     `UPDATE stores SET research_status = ?, research_error = ?${done ? ', researched_at = NOW()' : ''} WHERE location_id = ?`,
     [status, error ? String(error).slice(0, 250) : null, locationId]
   );
-}
-
-/**
- * False only when a URL clearly doesn't exist (404/410, or the site can't be reached at all), which is how a made-up
- * link shows up. Sites that block bots (401/403/405/429) or answer slowly count as real.
- */
-export async function urlExists(url, timeoutMs = 8000) {
-  for (const method of ['HEAD', 'GET']) {
-    try {
-      const res = await fetch(url, { method, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (BAM Local Agent source check)' } });
-      if (res.status === 405 && method === 'HEAD') continue;
-      return ![404, 410].includes(res.status);
-    } catch (err) {
-      if (err.name === 'TimeoutError') return true;
-      if (method === 'GET') return false;
-    }
-  }
-  return false;
-}
-
-/**
- * Keeps each entry's sources that web search actually cited, or that exist when checked. In web mode an entry left with
- * no source is dropped: every AI fact in the admin must point to a page someone can open.
- */
-export async function verifySources(chunks, cited, { web, check = urlExists } = {}) {
-  const citedSet = new Set(cited.map(cleanUrl).filter(Boolean));
-  const unique = [...new Set(chunks.flatMap((c) => c.sources))].filter((u) => !citedSet.has(u));
-  const ok = new Map(await Promise.all(unique.map(async (u) => [u, await check(u)])));
-  const out = chunks.map((c) => ({ ...c, sources: c.sources.filter((u) => citedSet.has(u) || ok.get(u)) }));
-  const kept = web ? out.filter((c) => c.sources.length) : out;
-  const dropped = { entries: out.length - kept.length, links: unique.filter((u) => !ok.get(u)).length };
-  if (web && kept.length < 3) throw new Error('The web research found too few entries it could back with a source. Try again in a moment.');
-  return { chunks: kept, dropped };
 }
 
 async function runResearch(store) {
@@ -179,26 +129,68 @@ async function runResearch(store) {
   const researchedAt = new Date().toISOString();
   const metadataFor = (c) => JSON.stringify({ source: AUTO_SOURCE, web, model: RESEARCH_MODEL, sources: c.sources, researched_at: researchedAt });
 
-  // Swap in the new research only once it is complete: earlier auto-researched entries go, hand-entered ones stay.
+  return saveResearch(store, chunks, vectors, metadataFor);
+}
+
+/**
+ * Merges a finished run into what is on file (see planRefresh): unchanged facts keep their review, changed or new ones
+ * wait for review, and nothing is deleted: replaced entries are switched off and kept as history.
+ */
+async function saveResearch(store, chunks, vectors, metadataFor) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    await conn.execute(
-      "DELETE FROM knowledge_chunks WHERE location_id = ? AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.source')) = ?",
+    const [rows] = await conn.execute(
+      "SELECT id, chunk_type, content, metadata, embedding FROM knowledge_chunks WHERE location_id = ? AND is_active = 1 AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.source')) = ? FOR UPDATE",
       [store.location_id, AUTO_SOURCE]
     );
-    for (let i = 0; i < chunks.length; i++) {
+    const current = rows.map((r) => ({
+      id: r.id, chunkType: r.chunk_type, content: r.content, embedding: JSON.parse(r.embedding),
+      reviewed: !!(typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata)?.reviewed_at
+    }));
+    const plan = planRefresh(current, chunks.map((c, i) => ({ ...c, embedding: vectors[i] })));
+
+    // Flags from the previous run no longer apply.
+    await conn.execute(
+      "UPDATE knowledge_chunks SET metadata = JSON_REMOVE(metadata, '$.change', '$.not_found_at') WHERE location_id = ? AND is_active = 1 AND metadata IS NOT NULL",
+      [store.location_id]
+    );
+    for (const id of plan.archive) await archiveChunk(conn, id);
+    for (const id of plan.notFound) {
+      await conn.execute("UPDATE knowledge_chunks SET metadata = JSON_SET(metadata, '$.not_found_at', ?) WHERE id = ?", [new Date().toISOString(), id]);
+    }
+    for (const e of plan.insert) {
+      const extra = { ...(e.change && { change: e.change }), ...(e.replaces && { replaces: e.replaces }) };
       await conn.execute(
         'INSERT INTO knowledge_chunks (location_id, chunk_type, content, metadata, embedding, is_active) VALUES (?, ?, ?, ?, ?, 1)',
-        [store.location_id, chunks[i].chunkType, chunks[i].content, metadataFor(chunks[i]), JSON.stringify(vectors[i])]
+        [store.location_id, e.chunkType, e.content, JSON.stringify({ ...JSON.parse(metadataFor(e)), ...extra }), JSON.stringify(e.embedding)]
       );
     }
     await conn.commit();
+    return { found: chunks.length, added: plan.insert.length, notFound: plan.notFound.length };
   } catch (err) {
     await conn.rollback().catch(() => {});
     throw err;
   } finally { conn.release(); }
-  return chunks.length;
+}
+
+/** Switches an entry off but keeps it, so earlier research can still be read. */
+export async function archiveChunk(db, id, extra = {}) {
+  await db.execute(
+    "UPDATE knowledge_chunks SET is_active = 0, metadata = JSON_SET(COALESCE(metadata, '{}'), '$.archived_at', ?) WHERE id = ?",
+    [new Date().toISOString(), id]
+  );
+  if (extra.replacedBy) await db.execute("UPDATE knowledge_chunks SET metadata = JSON_SET(metadata, '$.replaced_by', ?) WHERE id = ?", [extra.replacedBy, id]);
+}
+
+/** For a store that moved: what was researched about the old place must not be used for the new one. */
+export async function archiveResearch(locationId) {
+  const [rows] = await pool.execute(
+    "SELECT id FROM knowledge_chunks WHERE location_id = ? AND is_active = 1 AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.source')) = ?",
+    [locationId, AUTO_SOURCE]
+  );
+  for (const r of rows) await archiveChunk(pool, r.id);
+  await pool.execute("DELETE FROM outreach_groups WHERE location_id = ? AND status = 'not_contacted'", [locationId]);
 }
 
 /* ---------- queue (the web app) ---------- */
@@ -225,17 +217,29 @@ export async function queueResearch(locationId) {
   return res.affectedRows > 0;
 }
 
+/** Days between automatic re-runs. RESEARCH_INTERVAL_DAYS=0 turns the monthly monitoring off. */
+export const researchIntervalDays = () => {
+  const n = Number(process.env.RESEARCH_INTERVAL_DAYS ?? 30);
+  return Number.isInteger(n) && n >= 0 ? n : 30;
+};
+
 /**
- * A new playbook usually means a new quarter, so school calendars and events may have moved on. Queues every store
- * whose research is older than the active playbook. Stores never researched, or whose last attempt failed, are left
- * alone so nothing retries in a loop. Set AUTO_RESEARCH_REFRESH=off to disable. Returns how many were queued.
+ * Queues stores whose research is out of date: older than the monitoring interval, or older than the active playbook (a
+ * new quarter, so school calendars and events may have moved on). Stores never researched are left alone, and a failed
+ * run is retried only after a full interval so nothing retries in a loop. AUTO_RESEARCH_REFRESH=off disables both.
+ * Returns how many were queued.
  */
 export async function queueStaleResearch(max = 10) {
   if (/^(off|false|0|no)$/i.test(process.env.AUTO_RESEARCH_REFRESH || '') || !OPENAI_API_KEY) return 0;
+  const days = researchIntervalDays();
+  const due = days
+    ? `researched_at < NOW() - INTERVAL ${days} DAY AND (research_queued_at IS NULL OR research_queued_at < NOW() - INTERVAL ${days} DAY)`
+    : 'FALSE';
   const [res] = await pool.execute(
     `UPDATE stores SET research_status = 'pending', research_error = NULL, research_queued_at = NOW()
-      WHERE research_status = 'done' AND researched_at IS NOT NULL
-        AND researched_at < (SELECT uploaded_at FROM playbooks WHERE is_active = 1 ORDER BY uploaded_at DESC LIMIT 1)
+      WHERE researched_at IS NOT NULL AND (
+            (research_status = 'done' AND researched_at < (SELECT uploaded_at FROM playbooks WHERE is_active = 1 ORDER BY uploaded_at DESC LIMIT 1))
+         OR (research_status IN ('done', 'failed') AND ${due}))
       ORDER BY researched_at LIMIT ${Number(max) | 0}`
   );
   return res.affectedRows;
@@ -270,16 +274,25 @@ export async function processQueue({ maxMs = MAX_RUN_MS } = {}) {
     );
     result.queuedStale = await queueStaleResearch();
 
-    while (Date.now() - started + RESEARCH_TIMEOUT_MS + 15_000 < maxMs) {
+    while (Date.now() - started + RESEARCH_TIMEOUT_MS + GROUP_TIMEOUT_MS + 15_000 < maxMs) {
       const [[next]] = await pool.query("SELECT * FROM stores WHERE research_status = 'pending' ORDER BY research_queued_at, id LIMIT 1");
       if (!next) break;
       const [claim] = await pool.execute("UPDATE stores SET research_status = 'running' WHERE location_id = ? AND research_status = 'pending'", [next.location_id]);
       if (!claim.affectedRows) continue;                    // edited or re-queued by someone else in the meantime
       try {
-        const n = await runResearch(next);
-        await setStatus(next.location_id, 'done');
+        const r = await runResearch(next);
+        // The group search is a second, separate step: if it fails, the research above still counts.
+        let note = null;
+        try {
+          const g = await withTimeout(researchGroups(next), GROUP_TIMEOUT_MS + 70_000, 'Group search');
+          console.log(`[research] ${next.location_id}: ${g.found} groups, ${g.added} new`);
+        } catch (err) {
+          console.error(`[research] ${next.location_id} group search failed:`, err.message);
+          note = `The group search did not finish: ${err.message}`;
+        }
+        await setStatus(next.location_id, 'done', note);
         result.done++;
-        console.log(`[research] ${next.location_id}: stored ${n} entries`);
+        console.log(`[research] ${next.location_id}: ${r.found} entries found, ${r.added} new or changed, ${r.notFound} not found again`);
       } catch (err) {
         result.failed++;
         console.error(`[research] ${next.location_id} failed:`, err.message);

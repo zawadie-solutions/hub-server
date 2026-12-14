@@ -364,7 +364,7 @@
 
   /* ---------- automatic local research ---------- */
   const busy = (s) => s.research_status === 'pending' || s.research_status === 'running';   // waiting for, or in the middle of, research
-  const signature = (o) => JSON.stringify((o?.stores ?? []).map((s) => [s.location_id, s.research_status, s.chunks.length]));
+  const signature = (o) => JSON.stringify((o?.stores ?? []).map((s) => [s.location_id, s.research_status, s.researched_at, s.chunks.length, s.groups.length]));
 
   /** While any store is being researched, check every few seconds and refresh only when something changed. */
   function schedulePoll() {
@@ -441,10 +441,20 @@
           again('Try again'));
       case 'done': {
         const ai = s.chunks.filter((c) => c.auto), seen = ai.filter((c) => c.reviewed_at).length;
+        const count = (n, one, many) => n ? `${n} ${n === 1 ? one : many}` : null;
+        const found = [
+          count(s.chunks.filter((c) => c.change === 'new' && !c.reviewed_at).length, 'new entry', 'new entries'),
+          count(s.chunks.filter((c) => c.change === 'updated' && !c.reviewed_at).length, 'updated entry', 'updated entries'),
+          count(s.chunks.filter((c) => c.not_found).length, 'entry not found again', 'entries not found again'),
+          count(s.groups.filter((g) => g.is_new).length, 'new group', 'new groups')
+        ].filter(Boolean);
+        const changes = found.length ? `Since the previous research: ${found.join(', ')}.` : null;
         return h('div', { class: 'research research--done' },
           h('div', {}, h('strong', { text: 'Researched automatically' }),
-            h('p', { class: 'small', text: `${s.researched_at ? `${fmtDate(s.researched_at)}. ` : ''}${ai.length ? `${seen} of ${ai.length} AI entries reviewed. ` : ''}The agent only uses an AI entry after it is marked reviewed; entries you add by hand are used straight away. Re-running replaces the AI entries (reviewed ones too, so they need reviewing again) and keeps yours.` })),
-          again('Re-run research', 'Replaces the AI-researched entries; entries you added by hand are kept'));
+            h('p', { class: 'small', text: `${s.researched_at ? `${fmtDate(s.researched_at)}. ` : ''}${ai.length ? `${seen} of ${ai.length} AI entries reviewed. ` : ''}The agent only uses an AI entry after it is marked reviewed; entries you add by hand are used straight away. ${state.overview.researchIntervalDays ? `Research repeats every ${state.overview.researchIntervalDays} days. ` : ''}New and changed entries wait for review; reviewed ones stay in use until you approve a replacement.` }),
+            changes && h('p', { class: 'small', text: changes }),
+            s.research_error && h('p', { class: 'small kmeta__todo', text: s.research_error })),
+          again('Re-run research', 'Looks for new and changed information; nothing you approved is removed'));
       }
       default:
         return h('div', { class: 'research research--none' },
@@ -498,7 +508,9 @@
         infoBox('Local events', by('event'), { wide: true })),
       h('div', { class: 'section-head mt-8' }, h('h3', { text: `All local knowledge (${s.chunks.length})` })),
       knowledgeList(s),
-      addKnowledgeForm(s));
+      addKnowledgeForm(s),
+      historyList(s) || '',
+      window.BAMOutreach.render(s, { api, toast, refresh: () => renderStore() }));
   }
 
   function knowledgeList(s) {
@@ -520,7 +532,7 @@
         clearTimeout(armed); removeChunk(s, c);
       });
       return h('li', { class: 'kitem' },
-        h('span', { class: `badge ${c.pending ? 'badge--warn' : 'badge--info'}`, text: c.pending ? 'Saving…' : `${TYPE_LABEL[c.chunk_type]}${c.auto ? ' · AI' : ''}` }),
+        h('span', { class: `badge ${c.pending ? 'badge--warn' : 'badge--info'}`, text: c.pending ? 'Saving…' : `${TYPE_LABEL[c.chunk_type]}${c.auto ? ' · AI' : ''}${c.change && !c.reviewed_at ? ` · ${c.change === 'new' ? 'New' : 'Updated'}` : ''}` }),
         h('div', { class: 'kitem__body' }, text, !c.pending && (c.auto ? aiMeta(c) : h('div', { class: 'kmeta', text: 'Added by hand' }))), del);
     }));
   }
@@ -540,11 +552,23 @@
         const res = await api(`api/admin/knowledge/${c.id}/review`, { method: 'PATCH', body: { reviewed: !reviewed } });
         if (!res.ok) throw new Error('Entry not found.');
         c.reviewed_at = reviewed ? null : new Date().toISOString(); c.reviewed_by = reviewed ? null : 'you';
-        renderStore();
+        if (c.replaces) await loadOverview({ silent: true }); else renderStore();
       } catch (err) { btn.disabled = false; if (err.status !== 401) toast(`Could not update: ${err.message}`, 'error', 6000); }
     });
     return h('div', { class: 'kmeta' }, src,
-      h('span', { class: reviewed ? 'kmeta__ok' : 'kmeta__todo' }, reviewed ? `Reviewed by ${c.reviewed_by || 'someone'} · ${fmtDate(c.reviewed_at)} · used in answers` : 'Not reviewed yet · not used in answers', ' ', btn));
+      h('span', { class: reviewed ? 'kmeta__ok' : 'kmeta__todo' }, reviewed ? `Reviewed by ${c.reviewed_by || 'someone'} · ${fmtDate(c.reviewed_at)} · used in answers` : `Not reviewed yet · not used in answers${c.replaces ? ' · the earlier version stays in use until you approve this one' : ''}`, ' ', btn),
+      c.not_found && notFoundNote(c));
+  }
+
+  /** A reviewed entry the latest research did not find: a person decides whether it is still true. */
+  function notFoundNote(c) {
+    const keep = h('button', { type: 'button', class: 'link-btn', text: 'Still true' });
+    keep.addEventListener('click', async () => {
+      keep.disabled = true;
+      try { await api(`api/admin/knowledge/${c.id}/review`, { method: 'PATCH', body: { reviewed: true } }); c.not_found = false; renderStore(); }
+      catch (err) { keep.disabled = false; if (err.status !== 401) toast(`Could not update: ${err.message}`, 'error', 6000); }
+    });
+    return h('span', { class: 'kmeta__todo' }, 'Not found in the latest research. Delete it if it is out of date. ', keep);
   }
 
   async function removeChunk(s, chunk) {
@@ -552,6 +576,15 @@
     s.chunks.splice(idx, 1); renderStore();                                  // optimistic
     try { await api(`api/admin/knowledge/${chunk.id}`, { method: 'DELETE' }); toast('Entry deleted', 'ok', 2500); }
     catch (err) { s.chunks.splice(idx, 0, chunk); renderStore(); if (err.status !== 401) toast(`Could not delete: ${err.message}`, 'error'); }
+  }
+
+  /** Entries that newer research replaced or dropped, so a person can see what changed. */
+  function historyList(s) {
+    if (!s.history?.length) return null;
+    return h('details', { class: 'add' }, h('summary', { text: `Earlier research (${s.history.length})` }),
+      h('ul', { class: 'klist' }, s.history.map((c) => h('li', { class: 'kitem' },
+        h('span', { class: 'badge badge--neutral', text: TYPE_LABEL[c.chunk_type] }),
+        h('div', { class: 'kitem__body' }, h('p', { class: 'small', text: c.content }), h('div', { class: 'kmeta', text: `Replaced or dropped ${fmtDate(c.archived_at)} · not used in answers` })), h('span')))));
   }
 
   function addKnowledgeForm(s) {
@@ -583,7 +616,7 @@
   }
 
   /* ---------- sandbox ---------- */
-  const SAMPLE_PROMPTS = ['What should we run for Spring Break?', 'Create a spring break event plan', 'Draft a partnership email to a local elementary school', 'When is the local school spring break?'];
+  const SAMPLE_PROMPTS = ['What should we run for Spring Break?', 'Create a spring break event plan', 'Plan an adult birthday party', 'Which adult groups should we reach out to?'];
   const sbPrompt = $('#sbPrompt');
 
   function renderSandboxHeader() {

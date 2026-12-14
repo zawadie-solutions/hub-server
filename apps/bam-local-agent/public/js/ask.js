@@ -129,6 +129,8 @@
     'Draft a partnership email to a local elementary school',
     'Write an Instagram post for our next build event',
     'What should we run for Spring Break?',
+  'Plan an adult birthday party',
+  'Which adult groups should we reach out to?',
     'When is the local school spring break?'
   ];
   const q = $('#q');
