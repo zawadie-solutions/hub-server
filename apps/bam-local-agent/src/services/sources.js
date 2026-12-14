@@ -1,4 +1,5 @@
 // Checking the web pages the AI cites, shared by the local research and the group finder.
+import { publicFetch } from './publicWeb.js';
 
 /** "https://site/page?utm_source=openai" -> "https://site/page"; anything that isn't an http(s) URL -> null. */
 export function cleanUrl(u) {
@@ -11,17 +12,18 @@ export function cleanUrl(u) {
 }
 
 /**
- * False only when a URL clearly doesn't exist (404/410, or the site can't be reached at all), which is how a made-up
- * link shows up. Sites that block bots (401/403/405/429) or answer slowly count as real.
+ * False when a URL clearly doesn't exist (404/410, or the site can't be reached at all), which is how a made-up link
+ * shows up, or isn't a public address. Sites that block bots (401/403/405/429) or answer slowly count as real.
  */
 export async function urlExists(url, timeoutMs = 8000) {
   for (const method of ['HEAD', 'GET']) {
     try {
-      const res = await fetch(url, { method, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (BAM Local Agent source check)' } });
+      const res = await publicFetch(url, { method, timeoutMs, maxBytes: 0 });
       if (res.status === 405 && method === 'HEAD') continue;
       return ![404, 410].includes(res.status);
     } catch (err) {
-      if (err.name === 'TimeoutError') return true;
+      if (err.code === 'EBLOCKED') return false;
+      if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
       if (method === 'GET') return false;
     }
   }
@@ -56,17 +58,15 @@ export function textAndSources(response) {
   return { text, sources: urls };
 }
 
-/** The visible text of a public web page, '' when it cannot be read, or null when the site refuses the app. Only http(s) names, never bare or local addresses. */
+/** The visible text of a public web page, '' when it cannot be read, or null when the site refuses the app. */
 export async function pageText(url, timeoutMs = 10_000, tries = 2) {
   const again = () => new Promise((r) => setTimeout(r, 1500)).then(() => pageText(url, timeoutMs, tries - 1));
   try {
-    const { protocol, hostname } = new URL(url);
-    if (!/^https?:$/.test(protocol) || /^(localhost|\[|\d+\.\d+\.\d+\.\d+$)/.test(hostname) || !hostname.includes('.')) return '';
-    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (BAM Local Agent source check)' } });
+    const res = await publicFetch(url, { timeoutMs });
     if (tries > 1 && (res.status === 429 || res.status >= 500)) return again();
     if ([401, 403, 429].includes(res.status)) return null;
-    if (!res.ok || !/text|html/i.test(res.headers.get('content-type') || '')) return '';
-    return (await res.text()).slice(0, 1_500_000)
+    if (res.status < 200 || res.status >= 300 || !/text|html/i.test(res.type)) return '';
+    return res.body.slice(0, 1_500_000)
       .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&#0?39;|&rsquo;/g, "'").replace(/&amp;/g, '&').replace(/&[a-z#0-9]+;/gi, ' ');
-  } catch { return tries > 1 ? again() : ''; }
+  } catch (err) { return tries > 1 && err.code !== 'EBLOCKED' ? again() : ''; }
 }

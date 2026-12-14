@@ -2,6 +2,7 @@
 // where the conversation with them stands. Only organisations are collected, never private people, every group must
 // cite a web page, and nothing counts until a person has reviewed it.
 import pool from '../config/db.js';
+import { wrapUntrusted } from '../../../../lib/ai/guardrails.js';
 import { openai, CHAT_MODEL } from '../config/openai.js';
 import { findBrandViolations, BRAND_RULES } from './ragService.js';
 import { cleanUrl, verifySources, textAndSources, pageText } from './sources.js';
@@ -20,7 +21,7 @@ const SEARCHES = {
   community_org: 'public libraries with adult programs, the chamber of commerce and civic clubs'
 };
 
-function systemPrompt(category, known) {
+function systemPrompt(category) {
   return `You find local ADULT groups that a Bricks & Minifigs (LEGO buy, sell and trade) store could invite to events: adult birthday parties, team-building sessions, build nights and club meet-ups.
 
 Use web search. This search is ONLY for: ${SEARCHES[category]}. Look for real, currently active organisations close to the store, and open each organisation's own website to confirm it.
@@ -33,7 +34,7 @@ Rules:
 - "why" and "approach" are one or two sentences each, specific to this group. "approach" says how to make first contact through a public channel and what to offer.
 - "message" is a short first message from the store (under 120 words) with a concrete proposal. Use [Your name] for the sender. Do not invent prices, dates or agreements.
 - Fewer real groups beat more doubtful ones. At most ${MAX_PER_SEARCH}.
-${known.length ? `- Already on file (if still active and nearby, list it again with exactly this name; also look for others): ${known.join('; ')}` : ''}
+- The request may list groups already on file. If one is still active and nearby, list it again with exactly that name; also look for others.
 
 ${BRAND_RULES}
 
@@ -73,8 +74,8 @@ async function searchCategory(store, where, category, known) {
     model: MODEL,
     tools: [{ type: 'web_search_preview', search_context_size: 'medium', user_location: { type: 'approximate', country: 'US', city: store.city, region: store.state } }],
     input: [
-      { role: 'system', content: systemPrompt(category, known) },
-      { role: 'user', content: `Store: ${store.name}\nAddress: ${where}\nToday: ${new Date().toISOString().slice(0, 10)}` }
+      { role: 'system', content: systemPrompt(category) },
+      { role: 'user', content: `Store: ${store.name}\nAddress: ${where}\nToday: ${new Date().toISOString().slice(0, 10)}${known.length ? `\n\nGroups already on file:\n${wrapUntrusted('group names on file', known.join('\n'))}` : ''}` }
     ]
   }, { timeout: GROUP_TIMEOUT_MS });
   const { text: reply, sources: cited } = textAndSources(response);

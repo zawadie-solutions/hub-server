@@ -1,6 +1,7 @@
 // BAM Local Agent: monthly monitoring, outreach tracking and adult-event rules.
 import { describe, it, expect } from 'vitest';
 import { planRefresh, groupKey, outreachProblem, isAdultRequest, weakSource, mentionsGroup, vouchedFor } from '../apps/bam-local-agent/src/services/monitoring.js';
+import { publicUrl, publicLookup, publicFetch } from '../apps/bam-local-agent/src/services/publicWeb.js';
 
 const entry = (id, content, embedding, reviewed = false, chunkType = 'event') => ({ id, content, embedding, reviewed, chunkType });
 const found = (content, embedding, chunkType = 'event') => ({ content, embedding, chunkType });
@@ -115,4 +116,21 @@ describe('groups whose page refuses the app', () => {
 
 it('accepts a three-letter organisation its page names', () => {
   expect(mentionsGroup('Top employers: UCB, GLOCK', 'https://example.org', 'UCB')).toBe(true);
+});
+
+describe('fetching cited pages', () => {
+  it.each(['http://127.0.0.1/', 'http://localhost/', 'http://[::1]/', 'http://169.254.169.254/latest', 'http://10.0.0.5/', 'http://example.com:3306/', 'ftp://example.com/', 'http://a:b@example.com/', 'http://db.internal/'])('refuses %s', (url) => {
+    expect(() => publicUrl(url)).toThrow();
+  });
+  it('refuses a public name that resolves to a private address', () => {
+    let error;
+    publicLookup('sneaky.example.com', {}, (e) => { error = e; }, (h, o, cb) => cb(null, [{ address: '192.168.1.10', family: 4 }]));
+    expect(error?.code).toBe('EBLOCKED');
+  });
+  it('refuses a redirect to a private address without requesting it', async () => {
+    const asked = [];
+    const request = async (url) => { asked.push(url.href); return { status: 302, location: 'http://127.0.0.1/admin' }; };
+    await expect(publicFetch('https://example.com/', { request })).rejects.toThrow();
+    expect(asked).toEqual(['https://example.com/']);
+  });
 });
