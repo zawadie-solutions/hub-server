@@ -116,7 +116,9 @@ describe.skipIf(!serverUrl)('BAM Design Checker API', () => {
     expect((await call('ann', 'GET', '/me')).body.blocked).toBe('no_rules');
     expect((await check('ann')).status).toBe(409);
     expect((await call('mo', 'POST', '/rules/guideline', { file: { data: Buffer.from('not a pdf'), name: 'g.pdf' } })).status).toBe(422);
-    expect((await publishRules()).body.published).toMatchObject({ number: 1 });
+    const first = (await publishRules()).body.published;
+    expect(first).toMatchObject({ number: 1 });
+    expect(first.content.rules[0]).toMatchObject({ area: 'Logo', required: true, text: expect.stringContaining('includes an official brand logo') });
     await call('mo', 'POST', '/rules/draft');
     const saved = await call('mo', 'PUT', '/rules/draft', { json: { rules: [{ area: 'Voice', text: 'Be friendly.', required: false }, { area: 'x', text: '  ' }], colors: [{ name: 'bad', hex: 'red' }] } });
     expect(saved.body.working.content.rules).toEqual([{ id: 'R1', area: 'Voice', text: 'Be friendly.', required: false }]);
@@ -141,7 +143,7 @@ describe.skipIf(!serverUrl)('BAM Design Checker API', () => {
     expect(sent.store).toBe(false);
     const { body } = await call('mo', 'GET', `/checks/${made.body.id}`);
     expect(body).toMatchObject({ verdict: 'non_aligned', by: 'ann@zawadie.com', rulesVersion: 1, canDelete: false });
-    expect(body.results.map((r) => [r.id, r.outcome])).toEqual([['size', 'passed'], ['palette', 'passed'], ['R1', 'fail']]);
+    expect(body.results.map((r) => [r.id, r.outcome])).toEqual([['size', 'passed'], ['palette', 'passed'], ['R1', 'fail'], ['R2', 'cant_tell']]);
     const stored = await call('mo', 'GET', `/checks/${made.body.id}/image`);
     expect(Buffer.from(stored.body).equals(image)).toBe(true);
     expect(stored.headers.get('content-type')).toBe('image/png');

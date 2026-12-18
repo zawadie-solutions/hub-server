@@ -1,7 +1,7 @@
 "use strict";
 // Versions of the rules. One "working" row (reading, draft or failed) at most, one published version at a time.
 const { HttpError } = require("./errors");
-const { AREAS, DEFAULT_FORMATS } = require("./defaults");
+const { AREAS, DEFAULT_FORMATS, LOGO_RULE } = require("./defaults");
 
 const WORKING = "status IN ('reading','draft','failed')";
 const STUCK_MS = 15 * 60 * 1000;
@@ -116,6 +116,7 @@ async function readGuideline(db, ai, { buffer, name }, email) {
     try {
       const content = cleanContent(await ai.draftRules({ buffer, name: text(name, 255) || "guideline.pdf" }));
       if (!content.rules.length) throw new HttpError(422, "No design rules were found in that PDF.", "no_rules");
+      content.rules = cleanContent({ rules: [LOGO_RULE, ...content.rules] }).rules;
       await db.query("UPDATE bam_design_rule_versions SET status = 'draft', content = ? WHERE id = ? AND status = 'reading'", [JSON.stringify(content), insertId]);
     } catch (err) {
       console.error("[bam-design-checker] reading the guideline failed:", err.message);
