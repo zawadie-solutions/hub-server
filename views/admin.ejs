@@ -53,6 +53,16 @@
         </div>
       </div>
 
+      <% if (typeof bamManager !== 'undefined') { %>
+      <div class="field" id="bam-manager-field" style="display:none">
+        <label class="checkbox-pill" style="align-self:flex-start">
+          <input type="checkbox" name="bamManager" value="1" />
+          <span>Manages the BAM guideline</span>
+        </label>
+        <span>Only one person.<% if (bamManager) { %> Choosing them replaces <%= bamManager %>.<% } %></span>
+      </div>
+      <% } %>
+
       <button class="btn btn-primary" type="submit" style="align-self:flex-start">Send invite</button>
     </form>
   </section>
@@ -73,7 +83,18 @@
         <tbody>
           <% employees.forEach(function (emp) { %>
           <tr>
-            <td><%= emp.email %></td>
+            <td>
+              <%= emp.email %>
+              <% if (typeof bamManager !== 'undefined' && (emp.role === 'admin' || (emp.solutions || []).includes('bam-design-checker'))) {
+                   const manages = bamManager === emp.email.toLowerCase(); %>
+              <form method="POST" action="/admin/users/<%= encodeURIComponent(emp.email) %>/bam-manager" style="margin-top:6px"
+                    <% if (!manages) { %>onsubmit="return confirm('Make this person the BAM guideline manager? There is only one.');"<% } %>>
+                <% if (manages) { %><span class="pill pill-admin">Guideline manager</span><% } %>
+                <input type="hidden" name="action" value="<%= manages ? 'remove' : 'set' %>" />
+                <button class="btn btn-ghost btn-sm" type="submit"><%= manages ? 'Remove role' : 'Make guideline manager' %></button>
+              </form>
+              <% } %>
+            </td>
             <td><span class="pill pill-<%= emp.role %>"><%= emp.role %></span></td>
             <td>
               <% if (emp.passwordHash) { %>
@@ -131,6 +152,18 @@
       document.getElementById('solutions-field').style.display = this.value === 'admin' ? 'none' : 'flex';
     });
   });
+
+  // The manager box only makes sense for someone who will have the checker.
+  var bamField = document.getElementById('bam-manager-field');
+  function showBamManager() {
+    if (!bamField) return;
+    var admin = document.querySelector('#add-form input[name="role"][value="admin"]').checked;
+    var granted = document.querySelector('#add-form input[value="bam-design-checker"]').checked;
+    bamField.style.display = admin || granted ? 'flex' : 'none';
+    if (!(admin || granted)) bamField.querySelector('input').checked = false;
+  }
+  document.getElementById('add-form').addEventListener('change', showBamManager);
+  showBamManager();
 
   function copyInviteLink(button) {
     var input = button.previousElementSibling;

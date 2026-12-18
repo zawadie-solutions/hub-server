@@ -82,6 +82,17 @@ module.exports = [
     icon: 'bot',
   },
   {
+    id: 'bam-design-checker',
+    name: 'BAM Design Checker',
+    category: 'Social Media',
+    description:
+      'Checks a draft social media graphic against the BAM brand guideline and says what to fix before it is published.',
+    status: 'available',
+    // Built in: runs inside the hub's own process (apps/bam-design-checker).
+    load: () => import('./apps/bam-design-checker/hub.js'),
+    icon: 'check',
+  },
+  {
     id: 'bam-comment-review',
     name: 'BAM Comment Review',
     category: 'Social Media',

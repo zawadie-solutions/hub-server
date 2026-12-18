@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "commonjs",
+  "description": "BAM Design Checker, run inside the hub (see hub.js). Dependencies live in hub-server/package.json."
+}

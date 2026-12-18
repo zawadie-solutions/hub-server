@@ -35,6 +35,9 @@ const sessions = require('./store/sessions');
 const { getSessionSecret } = require('./store/secret');
 const { getSsoSecret } = require('./store/ssoSecret');
 const { requireLogin, requireAdmin, requireSolutionAccess } = require('./middleware/auth');
+// Who manages the BAM Design Checker's guideline is chosen on this hub's admin page.
+const bamManager = require('./apps/bam-design-checker/src/hubAdmin');
+const BAM_CHECKER = 'bam-design-checker';
 
 const SSO_SECRET = getSsoSecret();
 
@@ -224,33 +227,40 @@ app.get('/', requireLogin, (req, res) => {
 
 // ---------------- admin ----------------
 
-app.get('/admin', requireLogin, requireAdmin, wrap(async (req, res) => {
-  res.render('admin', {
+// The checker's database being down must not take the admin page with it: the
+// manager controls are just left out.
+async function currentBamManager() {
+  try {
+    return await bamManager.getManager();
+  } catch (err) {
+    console.error('[hub] could not read the BAM guideline manager:', err.message);
+    return undefined;
+  }
+}
+
+async function renderAdmin(req, res, { error = null, notice = null } = {}) {
+  res.status(error ? 400 : 200).render('admin', {
     user: req.session.user,
     employees: await users.all(),
     solutions: SOLUTIONS,
-    error: null,
-    notice: req.query.notice || null,
+    error,
+    notice,
     inviteUrl: (token) => inviteUrl(req, token),
     inviteExpired: users.isInviteExpired,
+    bamManager: await currentBamManager(),
   });
-}));
+}
+
+const backToAdmin = (res, notice) => res.redirect('/admin?notice=' + encodeURIComponent(notice));
+
+app.get('/admin', requireLogin, requireAdmin, wrap((req, res) => renderAdmin(req, res, { notice: req.query.notice || null })));
 
 app.post('/admin/users', requireLogin, requireAdmin, wrap(async (req, res) => {
   const email = (req.body.email || '').trim().toLowerCase();
   const role = req.body.role === 'admin' ? 'admin' : 'employee';
   const solutionIds = toIdList(req.body.solutions);
 
-  const fail = async (error) =>
-    res.status(400).render('admin', {
-      user: req.session.user,
-      employees: await users.all(),
-      solutions: SOLUTIONS,
-      error,
-      notice: null,
-      inviteUrl: (token) => inviteUrl(req, token),
-      inviteExpired: users.isInviteExpired,
-    });
+  const fail = (error) => renderAdmin(req, res, { error });
 
   if (!ZAWADIE_EMAIL_RE.test(email)) return fail('Email must end in @zawadie.com.');
   if (await users.findByEmail(email)) return fail(`${email} already has an account.`);
@@ -262,7 +272,30 @@ app.post('/admin/users', requireLogin, requireAdmin, wrap(async (req, res) => {
     // but store the full list too so the admin table reads consistently.
     solutions: role === 'admin' ? SOLUTIONS.map((s) => s.id) : solutionIds,
   });
-  res.redirect('/admin?notice=' + encodeURIComponent(`Invite created for ${email}. Copy their link below and send it to them.`));
+  let notice = `Invite created for ${email}. Copy their link below and send it to them.`;
+  if (req.body.bamManager && (role === 'admin' || solutionIds.includes(BAM_CHECKER))) {
+    try {
+      await bamManager.setManager(email);
+    } catch (err) {
+      console.error('[hub] could not set the BAM guideline manager:', err.message);
+      notice += ' The guideline manager could not be saved; try again from the table.';
+    }
+  }
+  backToAdmin(res, notice);
+}));
+
+app.post('/admin/users/:email/bam-manager', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const record = await users.findByEmail(decodeURIComponent(req.params.email));
+  if (!record) return res.redirect('/admin');
+  if (req.body.action === 'remove') {
+    await bamManager.clearIfManager(record.email);
+    return backToAdmin(res, `${record.email} no longer manages the BAM guideline.`);
+  }
+  if (record.role !== 'admin' && !(record.solutions || []).includes(BAM_CHECKER)) {
+    return backToAdmin(res, 'Give them access to BAM Design Checker first.');
+  }
+  await bamManager.setManager(record.email);
+  backToAdmin(res, `${record.email} now manages the BAM guideline.`);
 }));
 
 app.post('/admin/users/:email/access', requireLogin, requireAdmin, wrap(async (req, res) => {
@@ -271,7 +304,10 @@ app.post('/admin/users/:email/access', requireLogin, requireAdmin, wrap(async (r
   if (!existing) return res.redirect('/admin');
   if (existing.role === 'admin') return res.redirect('/admin'); // admins always have full access
 
-  await users.updateSolutions(existing.email, toIdList(req.body.solutions));
+  const granted = toIdList(req.body.solutions);
+  await users.updateSolutions(existing.email, granted);
+  // Losing access also ends the manager role, so granting it again later doesn't bring the role back.
+  if (!granted.includes(BAM_CHECKER)) await bamManager.clearIfManager(existing.email).catch((err) => console.error('[hub] BAM manager:', err.message));
   res.redirect('/admin?notice=' + encodeURIComponent(`${existing.email}'s access was updated.`));
 }));
 
@@ -288,6 +324,7 @@ app.post('/admin/users/:email/delete', requireLogin, requireAdmin, wrap(async (r
     return res.redirect('/admin?notice=' + encodeURIComponent('You cannot remove your own account.'));
   }
   await users.remove(email);
+  await bamManager.clearIfManager(email).catch((err) => console.error('[hub] BAM manager:', err.message));
   res.redirect('/admin?notice=' + encodeURIComponent(`${email} was removed.`));
 }));
 

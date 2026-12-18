@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BAM Design Checker — Zawadie AI Hub</title>
+  <link rel="icon" href="../images/zawadie-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../css/app.css">
+  <link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+  <header class="nav">
+    <a class="nav-brand" href="../">
+      <img class="nav-logo" src="../images/zawadie-logo.png" alt="Zawadie">
+      <span class="nav-brand-text">Zawadie <span class="nav-brand-sub">AI Hub</span></span>
+    </a>
+    <nav class="nav-links">
+      <a href="../" class="nav-link is-active">Solutions</a>
+      <a href="../admin" class="nav-link" id="admin-link" hidden>Admin</a>
+    </nav>
+    <div class="nav-user">
+      <span class="nav-user-email" id="user-email"></span>
+      <div class="avatar" id="user-initial" aria-hidden="true"></div>
+      <form method="POST" action="../logout"><button class="btn btn-ghost btn-sm" type="submit">Sign out</button></form>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="tool-head">
+      <h1>BAM Design Checker</h1>
+      <nav class="tabs" aria-label="BAM Design Checker">
+        <a href="#/new" data-tab="new">New check</a>
+        <a href="#/history" data-tab="history">History</a>
+        <a href="#/rules" data-tab="rules">Rules</a>
+      </nav>
+    </div>
+    <div id="view" aria-live="polite"><p class="muted">Loading…</p></div>
+
+    <footer class="hub-footer">
+      <div class="hub-footer-brand">
+        <img class="hub-footer-logo" src="../images/zawadie-logo.png" alt="">
+        <span>Zawadie Solutions Hub</span>
+      </div>
+      <span>Internal enterprise software for authorized personnel only.</span>
+    </footer>
+  </main>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div class="actions">
+        <button class="btn btn-ghost" value="no">Cancel</button>
+        <button class="btn btn-primary" value="yes" id="confirm-yes"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="static/app.js"></script>
+</body>
+</html>
