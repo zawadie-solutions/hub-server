@@ -3,7 +3,9 @@
 //   node apps/bam-design-checker/dev.js      then open http://127.0.0.1:8110/bam-design-checker/
 // DEV_ROLE=employee|admin chooses who you are. DEV_FAKE_AI=1 answers without calling OpenAI.
 const path = require("node:path");
+// The hub's .env (where you run this from), then this folder's own .env for anything it didn't set.
 require("dotenv").config();
+require("dotenv").config({ path: path.join(__dirname, ".env") });
 const express = require("express");
 const OpenAI = require("openai");
 const { loadSettings } = require("./src/settings");
