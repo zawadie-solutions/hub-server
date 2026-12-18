@@ -4,7 +4,8 @@ const { inspect, sizeResult, paletteResult } = require("./imageChecks");
 const { getPublished } = require("./rules");
 const { verdictOf, OUTCOMES } = require("./verdict");
 
-const CHUNK = 512 * 1024;
+// Each chunk is sent as hex text, twice its size, and must fit MariaDB's default 1 MB packet.
+const CHUNK = 256 * 1024;
 const text = (value, max) => String(value ?? "").trim().slice(0, max);
 
 /** One result per published rule, in order. Answers naming unknown rules are dropped; missing ones are "cannot tell". */

@@ -149,6 +149,16 @@ describe.skipIf(!serverUrl)('BAM Design Checker API', () => {
     expect(stored.headers.get('content-type')).toBe('image/png');
   });
 
+  it('keeps an image larger than a 1 MB database packet', async () => {
+    await publishRules();
+    const noise = { type: 'gaussian', mean: 128, sigma: 60 };
+    const big = await sharp({ create: { width: 1080, height: 1350, channels: 3, noise } }).png().toBuffer();
+    expect(big.length).toBeGreaterThan(2 * 1024 * 1024);
+    const made = await check('ann', big);
+    expect(made.status).toBe(201);
+    expect(Buffer.from((await call('ann', 'GET', `/checks/${made.body.id}/image`)).body).equals(big)).toBe(true);
+  });
+
   it('refuses bad files and formats, and saves nothing when the AI fails', async () => {
     await publishRules();
     expect((await check('ann', Buffer.from('hello'))).status).toBe(422);
