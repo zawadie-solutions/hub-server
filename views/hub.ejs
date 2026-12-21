@@ -19,9 +19,9 @@
       <div class="hero-stat"><strong><%= solutions.length %></strong> <span><%= solutions.length === 1 ? 'solution' : 'solutions' %> assigned to you</span></div>
       <div class="hero-stat-divider"></div>
       <div class="hero-stat"><strong class="dot-ok"><%= availableCount %></strong> <span>available now</span></div>
-      <% if (inDevCount > 0) { %>
+      <% if (unavailableCount > 0) { %>
       <div class="hero-stat-divider"></div>
-      <div class="hero-stat"><strong class="dot-dev"><%= inDevCount %></strong> <span>in development</span></div>
+      <div class="hero-stat"><strong class="dot-dev"><%= unavailableCount %></strong> <span>not available</span></div>
       <% } %>
     </div>
     <% } %>
@@ -54,17 +54,18 @@
   <% } else { %>
   <div class="solutions-grid">
     <% solutions.forEach(function (sol) { %>
-    <a class="solution-card" data-status="<%= sol.status %>" data-category="<%= sol.category.toLowerCase() %>"
+    <% var ready = sol.status === 'available'; var closed = !ready && !sol.suspended && user.role !== 'admin'; %>
+    <<%= closed ? 'div' : 'a' %> class="solution-card" data-status="<%= sol.status %>" data-category="<%= sol.category.toLowerCase() %>"
        data-search="<%= (sol.name + ' ' + sol.category + ' ' + sol.description).toLowerCase() %>"
-       href="<%= sol.suspended ? '/' + sol.id + '/' : (sol.externalUrl || '/' + sol.id + '/') %>"<% if (sol.externalUrl && !sol.suspended) { %> target="_blank" rel="noopener"<% } %>>
+       <% if (!closed) { %>href="<%= sol.suspended ? '/' + sol.id + '/' : (sol.externalUrl || '/' + sol.id + '/') %>"<% if (sol.externalUrl && !sol.suspended) { %> target="_blank" rel="noopener"<% } } %>>
       <div class="solution-card-top">
         <div class="solution-icon"><%- include('partials/icon', { name: sol.icon }) %></div>
         <% if (sol.suspended) { %>
         <span class="status-pill status-pill-off">
           <span class="status-dot"></span>Suspended
         <% } else { %>
-        <span class="status-pill status-pill-<%= sol.status === 'available' ? 'ok' : 'dev' %>">
-          <span class="status-dot"></span><%= sol.status === 'available' ? 'Available' : 'In development' %>
+        <span class="status-pill status-pill-<%= ready ? 'ok' : 'dev' %>">
+          <span class="status-dot"></span><%= ready ? 'Available' : 'Not Available' %>
         <% } %>
         </span>
       </div>
@@ -73,9 +74,13 @@
         <div class="solution-category"><%= sol.category %></div>
       </div>
       <p class="solution-body"><%= sol.description %></p>
+      <% if (closed) { %>
+      <span class="solution-cta solution-cta-off">Not ready yet</span>
+      <% } else { %>
       <span class="solution-cta">Open project <span class="solution-cta-arrow">→</span></span>
-      <% if (sol.externalUrl) { %><span class="external-badge">Opens in a new tab ↗</span><% } %>
-    </a>
+      <% } %>
+      <% if (sol.externalUrl && !closed) { %><span class="external-badge">Opens in a new tab ↗</span><% } %>
+    </<%= closed ? 'div' : 'a' %>>
     <% }) %>
   </div>
   <% } %>

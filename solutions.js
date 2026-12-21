@@ -1,4 +1,7 @@
-// Single source of truth for every solution the hub knows about: how it is
+// Every solution whose code or routing is part of the hub. Apps on their own
+// subdomain don't go here: admins add their cards on the admin page (see
+// store/catalog.js). `status` is only the starting value; admins change it on
+// the admin page. This file lists how each one is
 // served (proxied `target`, built-in `load`, or `externalUrl`), its card
 // copy, and the icon shown for it. Attendance Tracking System is
 // intentionally absent — it's a desktop app, not a web app, and was pulled
@@ -59,7 +62,7 @@ module.exports = [
     category: 'Sales & Leads',
     description:
       'Turns a list of company names into evidence-backed lead records — website, owner, phone and email — plus domain search, email finder and verification, with Excel export.',
-    status: 'available',
+    status: 'unavailable',
     // Built in: the Node port of the original Python app, running inside the
     // hub's own process (apps/company-research) with its data in MySQL.
     load: () => import('./apps/company-research/src/hub.ts'),

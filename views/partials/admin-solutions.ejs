@@ -1,0 +1,64 @@
+<section class="panel">
+  <h2 class="panel-title">Solutions</h2>
+  <p class="gov-muted" style="margin-bottom:14px">Set which solutions are ready to use. Employees can't open one that is Not Available; admins still can.</p>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>Solution</th><th>Address</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+        <% solutions.forEach(function (sol) { var ready = sol.status === 'available'; %>
+        <tr>
+          <td>
+            <strong><%= sol.name %></strong>
+            <% if (sol.suspended) { %><span class="pill pill-muted">Suspended in AI governance</span><% } %>
+          </td>
+          <td><%= sol.externalUrl || '/' + sol.id + '/' %></td>
+          <td>
+            <span class="status-pill status-pill-<%= ready ? 'ok' : 'dev' %>"><span class="status-dot"></span><%= ready ? 'Available' : 'Not Available' %></span>
+          </td>
+          <td>
+            <form method="POST" action="/admin/solutions/<%= sol.id %>/status">
+              <input type="hidden" name="status" value="<%= ready ? 'unavailable' : 'available' %>" />
+              <button class="btn btn-secondary btn-sm" type="submit">Mark <%= ready ? 'Not Available' : 'Available' %></button>
+            </form>
+            <% if (sol.custom) { %>
+            <details class="gov-details">
+              <summary>Edit card</summary>
+              <form method="POST" action="/admin/solutions/<%= sol.id %>/edit" class="form card-edit-form">
+                <label class="field"><span>Name</span><input class="input" name="name" value="<%= sol.name %>" maxlength="120" required /></label>
+                <label class="field"><span>Subdomain</span><input class="input" name="url" value="<%= sol.url %>" required /></label>
+                <label class="field"><span>Category</span><input class="input" name="category" value="<%= sol.category %>" maxlength="60" /></label>
+                <label class="field"><span>Description</span><textarea class="input gov-textarea" name="description" maxlength="600" required><%= sol.description %></textarea></label>
+                <button class="btn btn-primary btn-sm" type="submit">Save card</button>
+              </form>
+              <form method="POST" action="/admin/solutions/<%= sol.id %>/remove" data-name="<%= sol.name %>"
+                    onsubmit="return confirm('Remove the ' + this.dataset.name + ' card from the hub?');">
+                <button class="btn btn-ghost btn-sm btn-danger" type="submit">Remove card</button>
+              </form>
+            </details>
+            <% } %>
+          </td>
+        </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 class="panel-title">Add a solution</h2>
+  <p class="gov-muted" style="margin-bottom:14px">For an app on its own subdomain. It gets a card on the hub that opens it in a new tab.</p>
+  <form method="POST" action="/admin/solutions" class="form">
+    <div class="form-row">
+      <label class="field"><span>Name</span><input class="input" name="name" maxlength="120" required /></label>
+      <label class="field"><span>Subdomain</span><input class="input" name="url" placeholder="events.zawadie.com" required /></label>
+    </div>
+    <label class="field"><span>Category (optional)</span><input class="input" name="category" maxlength="60" placeholder="General" /></label>
+    <label class="field"><span>Description</span><textarea class="input gov-textarea" name="description" maxlength="600" required></textarea></label>
+    <div class="checkbox-row">
+      <label class="checkbox-pill"><input type="checkbox" name="giveAll" value="yes" /><span>Give everyone on the team access</span></label>
+    </div>
+    <button class="btn btn-primary" type="submit" style="align-self:flex-start">Add card</button>
+  </form>
+</section>
