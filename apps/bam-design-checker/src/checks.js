@@ -3,6 +3,7 @@ const { HttpError } = require("./errors");
 const { inspect, sizeResult, paletteResult } = require("./imageChecks");
 const { getPublished } = require("./rules");
 const { verdictOf, OUTCOMES } = require("./verdict");
+const { logosForCheck } = require("./logos");
 
 // Each chunk is sent as hex text, twice its size, and must fit MariaDB's default 1 MB packet.
 const CHUNK = 256 * 1024;
@@ -31,7 +32,7 @@ async function runCheck(db, ai, { email, file, formatId }) {
   if (!format) throw new HttpError(422, "Choose a format from the list.", "bad_format");
   const image = await inspect(file.buffer);
 
-  const answers = await ai.judge({ buffer: file.buffer, mime: image.mime, rules, colors, format });
+  const answers = await ai.judge({ buffer: file.buffer, mime: image.mime, rules, colors, format, logos: await logosForCheck(db) });
   const byCode = [sizeResult(format, image.width, image.height), await paletteResult(file.buffer, colors)].filter(Boolean);
   const results = [...byCode, ...mergeAnswers(rules, answers)];
   const verdict = verdictOf(results);

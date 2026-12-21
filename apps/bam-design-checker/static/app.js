@@ -349,11 +349,45 @@ function editor(content, status) {
       }, "btn-ghost")));
 }
 
+/** The current and old logos the AI compares every design with. Anyone can see them; managers and admins change them. */
+function logosPanel(items, canEdit) {
+  const status = el("div", {});
+  const fail = (err) => status.replaceChildren(note("error", err.message));
+  const card = (l) => el("figure", { class: "logo-card" },
+    el("img", { src: `api/logos/${l.id}/image`, alt: `${l.kind === "old" ? "Old, not allowed" : "Current"}: ${l.label}` }),
+    el("figcaption", {}, el("strong", {}, l.label), tag(l.kind === "old" ? ["Old, not allowed", "bad", "✕"] : ["Current", "ok", "✓"])),
+    canEdit && button("Remove", {
+      "aria-label": `Remove ${l.label}`,
+      onclick: async () => {
+        if (!await confirmDialog("Remove this logo?", "New checks will no longer compare designs with it.", "Remove")) return;
+        try { await api(`/logos/${l.id}`, { method: "DELETE" }); route(); } catch (err) { fail(err); }
+      },
+    }, "btn-ghost btn-sm btn-danger"));
+
+  const file = el("input", { type: "file", class: "input", accept: "image/png,image/jpeg,image/svg+xml", "aria-label": "Logo file" });
+  const label = el("input", { class: "input", maxlength: "100", placeholder: "For example: Wordmark with brick icon", "aria-label": "Logo name" });
+  const kind = el("select", { class: "input", "aria-label": "Kind" }, el("option", { value: "current" }, "Current logo (allowed)"), el("option", { value: "old" }, "Old logo (not allowed)"));
+  const add = async () => {
+    if (!file.files[0]) return fail(new Error("Choose a logo file first."));
+    const body = new FormData();
+    body.append("kind", kind.value);
+    body.append("label", label.value);
+    body.append("file", file.files[0]);
+    try { await api("/logos", { method: "POST", body }); route(); } catch (err) { fail(err); }
+  };
+  return el("section", { class: "panel stack", style: "margin:0" },
+    el("h2", { class: "panel-title", style: "margin:0" }, "Reference logos"),
+    el("p", { class: "muted" }, "Every check shows the AI these logos, so it can tell the current logo from an old one. PNG, JPEG or SVG, up to 5 MB each, at most 8. They are stored in the database, not in the code."),
+    items.length ? el("div", { class: "logo-grid" }, items.map(card)) : el("p", { class: "muted" }, "No reference logos yet. Checks will not be able to compare logos."),
+    canEdit && el("div", { class: "stack" },
+      el("div", { class: "logo-form" }, file, label, kind, button("Add logo", { onclick: add }, "btn-secondary")), status));
+}
+
 async function rulesScreen(current) {
-  const [who, data] = await Promise.all([api("/me"), api("/rules")]);
+  const [who, data, { logos }] = await Promise.all([api("/me"), api("/rules"), api("/logos")]);
   if (current !== screen) return;
   me = who;
-  if (me.role === "user") return view.replaceChildren(published(data));
+  if (me.role === "user") return view.replaceChildren(el("div", { class: "stack" }, published(data), logosPanel(logos, false)));
 
   const status = el("div", {});
   const { working } = data;
@@ -391,6 +425,7 @@ async function rulesScreen(current) {
           onclick: async () => { try { await api("/rules/draft", { method: "POST" }); route(); } catch (err) { status.replaceChildren(note("error", err.message)); } },
         }, "btn-ghost")),
       status),
+    logosPanel(logos, true),
     working?.status === "draft" && el("section", { class: "panel stack", style: "margin:0" },
       el("h2", { class: "panel-title", style: "margin:0" }, "2. Review draft and publish"),
       note("warn", data.published ? `This is a draft. Checks still use version ${data.published.number}.` : "This is a draft. Checking stays off until you publish."),

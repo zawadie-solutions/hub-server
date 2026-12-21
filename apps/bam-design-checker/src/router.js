@@ -7,9 +7,11 @@ const { HttpError } = require("./errors");
 const { roleOf } = require("./roles");
 const rules = require("./rules");
 const checks = require("./checks");
+const logos = require("./logos");
 
 const STATIC_DIR = path.join(__dirname, "..", "static");
 const IMAGE_LIMIT = 10 * 1024 * 1024;
+const LOGO_LIMIT = 5 * 1024 * 1024;
 const PDF_LIMIT = 50 * 1000 * 1000; // OpenAI takes files under 50 MB
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -117,6 +119,16 @@ function createRouter({ db, ai }) {
   api.put("/rules/draft", manager, wrap(async (req, res) => res.json({ working: await rules.saveDraft(db, req.body) })));
   api.post("/rules/draft/publish", manager, wrap(async (req, res) => res.json({ published: await rules.publish(db, req.me.email) })));
   api.delete("/rules/draft", manager, wrap(async (req, res) => { await rules.discard(db); res.json({}); }));
+
+  api.get("/logos", wrap(async (req, res) => res.json({ logos: await logos.listLogos(db) })));
+  api.get("/logos/:id/image", wrap(async (req, res) => {
+    res.set({ "Content-Type": "image/png", "Content-Security-Policy": "default-src 'none'; sandbox" }).send(await logos.getLogoImage(db, req.params.id));
+  }));
+  api.post("/logos", manager, oneFile(LOGO_LIMIT, "The logo is larger than 5 MB."), wrap(async (req, res) => {
+    const id = await logos.addLogo(db, { kind: req.body.kind, label: req.body.label, buffer: req.file.buffer, email: req.me.email });
+    res.status(201).json({ id });
+  }));
+  api.delete("/logos/:id", manager, wrap(async (req, res) => { await logos.removeLogo(db, req.params.id); res.json({}); }));
 
   api.use((req, res, next) => next(new HttpError(404, "Not found.", "not_found")));
   // eslint-disable-next-line no-unused-vars

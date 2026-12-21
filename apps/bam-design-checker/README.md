@@ -21,6 +21,10 @@ Checks a draft social media graphic against the BAM brand guideline and says wha
 
 The budget is checked before each call, so the last call of a month can go a little over it.
 
+## Reference logos
+
+On the Rules tab the guideline manager or an admin adds the current and the old (not allowed) logos as PNG, JPEG or SVG. They are stored in the database as small PNGs (never in Git: the repository is public) and sent to the AI with every check, so it can tell a current logo from an old one. At most 8.
+
 ## Privacy
 
 The guideline and the designs are sent to OpenAI with response storage off. The guideline PDF is not kept; designs are kept in MySQL until deleted. **This repository is public: never commit BAM material.**

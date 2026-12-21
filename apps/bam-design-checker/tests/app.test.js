@@ -87,7 +87,7 @@ describe.skipIf(!serverUrl)('BAM Design Checker API', () => {
   });
 
   beforeEach(async () => {
-    for (const t of ['settings', 'rule_versions', 'checks', 'image_chunks', 'comments', 'ai_usage']) await db.query(`DELETE FROM bam_design_${t}`);
+    for (const t of ['settings', 'rule_versions', 'checks', 'image_chunks', 'comments', 'ai_usage', 'logos']) await db.query(`DELETE FROM bam_design_${t}`);
     await rolesMod.setManager(db, 'mo@zawadie.com');
     outcome = 'passed';
     failAi = false;
@@ -191,6 +191,59 @@ describe.skipIf(!serverUrl)('BAM Design Checker API', () => {
     expect((await call('root', 'DELETE', `/checks/${b}`)).status).toBe(200);
     expect((await call('ann', 'GET', `/checks/${a}`)).status).toBe(404);
     expect((await db.query('SELECT COUNT(*) AS n FROM bam_design_image_chunks'))[0].n).toBe(0);
+  });
+
+  describe('reference logos', () => {
+    const logoFile = (size = 300, background = '#00a0dd') => sharp({ create: { width: size, height: size, channels: 3, background } }).png().toBuffer();
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect width="400" height="100" fill="#00a0dd"/></svg>');
+    const addLogo = (who, data, fields = { kind: 'current', label: 'Logo' }) => call(who, 'POST', '/logos', { file: { data, name: 'logo.png' }, fields });
+
+    it('lets only the manager or an admin add and remove them, and everyone list and see them', async () => {
+      expect((await addLogo('ann', await logoFile())).status).toBe(403);
+      const made = await addLogo('mo', await logoFile(), { kind: 'old', label: 'Old banner' });
+      expect(made.status).toBe(201);
+      expect((await call('ann', 'GET', '/logos')).body.logos).toEqual([{ id: made.body.id, kind: 'old', label: 'Old banner' }]);
+      const shown = await call('ann', 'GET', `/logos/${made.body.id}/image`);
+      expect(shown.headers.get('content-type')).toBe('image/png');
+      expect((await call('ann', 'DELETE', `/logos/${made.body.id}`)).status).toBe(403);
+      expect((await call('root', 'DELETE', `/logos/${made.body.id}`)).status).toBe(200);
+      expect((await call('ann', 'GET', '/logos')).body.logos).toEqual([]);
+      expect((await call('ann', 'GET', `/logos/${made.body.id}/image`)).status).toBe(404);
+    });
+
+    it('turns SVG into a PNG, keeps big pictures small and refuses other files', async () => {
+      const fromSvg = await addLogo('mo', svg);
+      expect(fromSvg.status).toBe(201);
+      const png = Buffer.from((await call('mo', 'GET', `/logos/${fromSvg.body.id}/image`)).body);
+      expect(png.subarray(1, 4).toString()).toBe('PNG');
+      const huge = await sharp({ create: { width: 1400, height: 1000, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).png().toBuffer();
+      const big = await addLogo('mo', huge);
+      expect(big.status).toBe(201);
+      expect(Buffer.from((await call('mo', 'GET', `/logos/${big.body.id}/image`)).body).length).toBeLessThan(450 * 1024);
+      expect((await addLogo('mo', Buffer.from('hello'))).status).toBe(422);
+      expect((await addLogo('mo', await logoFile(), { kind: 'weird', label: 'x' })).status).toBe(422);
+      expect((await addLogo('mo', await logoFile(), { kind: 'current', label: '  ' })).status).toBe(422);
+    });
+
+    it('allows at most 8 logos', async () => {
+      for (let i = 0; i < 8; i++) expect((await addLogo('mo', await logoFile(100 + i), { kind: 'current', label: `L${i}` })).status).toBe(201);
+      expect((await addLogo('mo', await logoFile(), { kind: 'current', label: 'ninth' })).status).toBe(409);
+    });
+
+    it('sends them with every check, before the design', async () => {
+      await publishRules();
+      await addLogo('mo', await logoFile(), { kind: 'current', label: 'Current wordmark' });
+      await addLogo('mo', await logoFile(200, '#ffffff'), { kind: 'old', label: 'Old banner' });
+      expect((await check('ann')).status).toBe(201);
+      const content = sent.input[0].content;
+      const images = content.filter((c) => c.type === 'input_image');
+      expect(images).toHaveLength(3);
+      const texts = content.filter((c) => c.type === 'input_text').map((c) => c.text).join('\n');
+      expect(texts).toContain('CURRENT logo: Current wordmark');
+      expect(texts).toContain('OLD logo: Old banner');
+      expect(content.at(-1)).toMatchObject({ type: 'input_image' });
+      expect(content.at(-1).image_url).toContain(image.toString('base64').slice(0, 40));
+    });
   });
 
   it('has one manager at a time', async () => {

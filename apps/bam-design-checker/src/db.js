@@ -16,6 +16,10 @@ const TABLES = [
   `CREATE TABLE IF NOT EXISTS bam_design_comments (
     id INT AUTO_INCREMENT PRIMARY KEY, check_id INT NOT NULL, user_email VARCHAR(191) NOT NULL, body TEXT NOT NULL,
     created_at DATETIME NOT NULL, KEY bam_design_comments_check (check_id)) DEFAULT CHARSET=utf8mb4`,
+  // Reference logos, kept as small PNGs (see logos.js).
+  `CREATE TABLE IF NOT EXISTS bam_design_logos (
+    id INT AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(10) NOT NULL, label VARCHAR(100) NOT NULL, data MEDIUMBLOB NOT NULL,
+    created_by VARCHAR(191) NOT NULL, created_at DATETIME NOT NULL) DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS bam_design_ai_usage (
     id INT AUTO_INCREMENT PRIMARY KEY, task VARCHAR(30) NOT NULL, input_tokens INT NOT NULL, output_tokens INT NOT NULL,
     cost_usd DECIMAL(12,6) NOT NULL, created_at DATETIME NOT NULL, KEY bam_design_ai_usage_at (created_at))`,
