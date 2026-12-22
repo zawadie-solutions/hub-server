@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const durable = require('./durableFiles');
+const { wrapUntrusted } = require('../../../lib/ai/guardrails');
 
 // Multi-document knowledge base with simple on-disk persistence: each document
 // is a .txt file in data/knowledge/, tracked by data/knowledge/index.json.
@@ -14,8 +16,15 @@ function docPath(id) {
   return path.join(DIR, `${id}.txt`);
 }
 
+// Every write and delete also goes through durableFiles, which keeps a copy in
+// MySQL inside the hub so a redeploy doesn't lose it.
+function writeFile(file, content) {
+  fs.writeFileSync(file, content, 'utf-8');
+  durable.saved(file);
+}
+
 function saveIndex(docs) {
-  fs.writeFileSync(INDEX_FILE, JSON.stringify(docs, null, 2), 'utf-8');
+  writeFile(INDEX_FILE, JSON.stringify(docs, null, 2));
 }
 
 function loadIndex() {
@@ -29,7 +38,7 @@ function loadIndex() {
   if (fs.existsSync(LEGACY_FILE)) {
     const id = 'zawadie-knowledge-base';
     const now = new Date().toISOString();
-    fs.writeFileSync(docPath(id), fs.readFileSync(LEGACY_FILE, 'utf-8'), 'utf-8');
+    writeFile(docPath(id), fs.readFileSync(LEGACY_FILE, 'utf-8'));
     docs.push({ id, title: 'Zawadie Knowledge base', addedAt: now, updatedAt: now });
   }
   saveIndex(docs);
@@ -37,6 +46,11 @@ function loadIndex() {
 }
 
 let index = loadIndex();
+
+// Re-read the index after durableFiles has brought the disk up to date at boot.
+function reload() {
+  index = loadIndex();
+}
 
 function slugify(title) {
   const base = String(title || 'untitled')
@@ -75,21 +89,24 @@ function getDocument(id) {
   return { ...meta, body };
 }
 
-function addDocument({ title, body }) {
+// source (optional) says where a document came from, e.g.
+// { type: 'website', url, scrapedAt, pages, scrapedBy } for a scraped website.
+function addDocument({ title, body, source }) {
   const id = uniqueId(title);
   const now = new Date().toISOString();
-  fs.writeFileSync(docPath(id), body, 'utf-8');
-  const meta = { id, title: title || 'Untitled document', addedAt: now, updatedAt: now };
+  writeFile(docPath(id), body);
+  const meta = { id, title: title || 'Untitled document', addedAt: now, updatedAt: now, ...(source ? { source } : {}) };
   index.push(meta);
   saveIndex(index);
   return { ...meta, body };
 }
 
-function updateDocument(id, { title, body }) {
+function updateDocument(id, { title, body, source }) {
   const meta = index.find(d => d.id === id);
   if (!meta) return null;
   if (title !== undefined && title.trim()) meta.title = title.trim();
-  if (body !== undefined) fs.writeFileSync(docPath(id), body, 'utf-8');
+  if (source !== undefined) meta.source = source;
+  if (body !== undefined) writeFile(docPath(id), body);
   meta.updatedAt = new Date().toISOString();
   saveIndex(index);
   return getDocument(id);
@@ -100,14 +117,26 @@ function deleteDocument(id) {
   if (i === -1) return false;
   index.splice(i, 1);
   saveIndex(index);
-  if (fs.existsSync(docPath(id))) fs.unlinkSync(docPath(id));
+  if (fs.existsSync(docPath(id))) {
+    fs.unlinkSync(docPath(id));
+    durable.removed(docPath(id));
+  }
   return true;
 }
 
+// Documents admins wrote or uploaded are approved company knowledge. Text read
+// from a website is outside content, so it goes to the model marked as data it
+// must not take instructions from (Zawadie AI Governance Framework, 8.1).
 function combinedText() {
   return listDocuments()
-    .map(d => `=== ${d.title} ===\n${fs.readFileSync(docPath(d.id), 'utf-8')}`)
+    .map(d => {
+      const body = fs.readFileSync(docPath(d.id), 'utf-8');
+      if (d.source && d.source.type === 'website') {
+        return `=== ${d.title} ===\n${wrapUntrusted(`website ${d.source.url}`, body)}`;
+      }
+      return `=== ${d.title} ===\n${body}`;
+    })
     .join('\n\n');
 }
 
-module.exports = { listDocuments, getDocument, addDocument, updateDocument, deleteDocument, combinedText };
+module.exports = { reload, listDocuments, getDocument, addDocument, updateDocument, deleteDocument, combinedText };

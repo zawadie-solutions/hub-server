@@ -7,6 +7,7 @@
     <a href="/" class="nav-link <%= active === 'hub' ? 'is-active' : '' %>">Solutions</a>
     <% if (user.role === 'admin') { %>
     <a href="/admin" class="nav-link <%= active === 'admin' ? 'is-active' : '' %>">Admin</a>
+    <a href="/admin/ai-governance" class="nav-link <%= active === 'ai-governance' ? 'is-active' : '' %>">AI governance</a>
     <% } %>
   </nav>
   <div class="nav-user">

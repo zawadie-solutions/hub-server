@@ -1,6 +1,5 @@
 // Writes success statements for new meetings and sends each one to the person
 // it's for. Runs after every meeting refresh (see store.onMeetingsRefreshed).
-const OpenAI = require('openai');
 const env = require('../config/env');
 const workStore = require('../data/workStore');
 const mondayService = require('./mondayService');
@@ -18,8 +17,7 @@ const RETRY_AFTER_MS = 60 * 60 * 1000;
 // that was unreachable for a while comes back with its whole history).
 const RECENT_DAYS = 7;
 
-let openai = null;
-const client = () => (openai = openai || new OpenAI({ apiKey: env.OPENAI_API_KEY }));
+const client = () => require('./aiClient').openai();
 
 const today = () => new Date().toISOString().slice(0, 10);
 const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);

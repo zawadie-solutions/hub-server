@@ -253,7 +253,8 @@ test('Gmail permission missing at Google: Ombeni says to allow it again, and Set
     asked.length = 0; gmail.length = 0;
     await askWeb('Draft an email to Wendy about the weekly report');
     assert.equal(gmail.length, 0);
-    assert.equal(asked[0].tools, undefined);
+    // Only the read-only page lookups: no draft_email tool without Gmail permission.
+    assert.ok(!(asked[0].tools || []).some(t => t.function.name === 'draft_email'));
     assert.match(systemPrompt(asked[0]), /Gmail drafts permission wasn't granted/);
   } finally {
     gmailRefusal = null;

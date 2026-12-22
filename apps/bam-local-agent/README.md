@@ -5,6 +5,9 @@ Smyrna, GA (`smyrna-ga`) · Port Charlotte, FL (`port-charlotte-fl`) · Orem, UT
 
 Stack: Node.js 20/22 + Express, MySQL/MariaDB (`mysql2/promise`), OpenAI SDK (`text-embedding-3-small`, `gpt-4o-mini`). Rules: `docs/PROJECT_KNOWLEDGE_BASE.md`.
 
+## OpenAI key
+The app uses the Zawadie hub's `OPENAI_API_KEY` (the hub's environment, or `hub-server/.env` when started on its own). Set `BAM_OPENAI_API_KEY` only to give it a separate key.
+
 ## Setup
 1. Copy `.env.example` to `.env`, fill it in.
 2. Import `database/schema.sql` into the database named in `DB_NAME`.
@@ -33,9 +36,24 @@ Each result ends with **Keep going** suggestions. The page sends its last result
 
 A separate page for the marketing team. Hub users with access to this project open it without a code; opened directly they sign in with `TEAM_ACCESS_KEY` (different from the admin key). They pick a store from a dropdown, type a request, and get the matching result (see above), with Copy and Regenerate. Past requests are not kept on the page. Rate limited to 20 questions per 10 minutes per IP; 8 wrong codes lock that IP out for 15 minutes. Set `TEAM_ACCESS_KEY` in `.env` (and in hPanel when deployed) and share it with the team. Source: `public/ask.html`, `public/js/ask.js`, `src/controllers/askController.js`.
 
-Stores are added from the admin page (**+ Add store**). Store name, street address, city, state and ZIP are all required. The store appears in the planner immediately, and it is queued so the AI can research its **community, demographics, schools, local events and culture** (live web search when the OpenAI account allows it, otherwise the model's own knowledge) and saves the results as local knowledge. Entries written this way are marked **AI** and each one lists the web pages it came from (links are checked when saved: made-up or dead links are removed, and with web search an entry with no source left is not saved); an admin checks them and clicks **Mark as reviewed** (it records who and when). **Re-run research** replaces only the AI entries (reviewed ones too); entries added by hand are kept. A store's details can be changed with **Edit details** (optionally re-running the research) and a store can be deleted along with its local knowledge. Two stores may share a city, but not the same name in the same city. When a new playbook goes live, stores whose research is older than it are queued again automatically (set `AUTO_RESEARCH_REFRESH=off` to disable). The research itself runs in a cron job, see below. `OPENAI_RESEARCH_MODEL` optionally picks the research model (default: `OPENAI_CHAT_MODEL`). The database is updated automatically on start (`src/config/migrate.js`; the same SQL is in `database/migrations/002_auto_research.sql`).
+Stores are added from the admin page (**+ Add store**). Store name, street address, city, state and ZIP are all required. The store appears in the planner immediately, and it is queued so the AI can research its **community, demographics, schools, local events and culture** (live web search when the OpenAI account allows it, otherwise the model's own knowledge) and saves the results as local knowledge. Entries written this way are marked **AI** and each one lists the web pages it came from (links are checked when saved: made-up or dead links are removed, and with web search an entry with no source left is not saved); an admin checks them and clicks **Mark as reviewed** (it records who and when). **Re-run research** looks for new and changed information (see Monthly monitoring below); entries added by hand are never touched. A store's details can be changed with **Edit details** (optionally re-running the research) and a store can be deleted along with its local knowledge. Two stores may share a city, but not the same name in the same city. When a new playbook goes live, stores whose research is older than it are queued again automatically (set `AUTO_RESEARCH_REFRESH=off` to disable). The research itself runs in a cron job, see below. `OPENAI_RESEARCH_MODEL` optionally picks the research model (default: `OPENAI_CHAT_MODEL`). The database is updated automatically on start (`src/config/migrate.js`; the same SQL is in `database/migrations/002_auto_research.sql`).
 
 
+
+## Monthly monitoring
+Each researched store is researched again every `RESEARCH_INTERVAL_DAYS` days (default 30, `0` = off), and when a newer playbook goes live. `AUTO_RESEARCH_REFRESH=off` turns both off. Each run costs OpenAI calls for every store. A run never deletes what a person approved (`src/services/monitoring.js`):
+- unchanged facts keep their review;
+- new and changed entries are labelled **New** or **Updated** and wait for review; the old reviewed version stays in use until the new one is approved;
+- reviewed entries that were not found again are flagged for a person to keep or delete;
+- replaced and dropped entries are listed under **Earlier research**.
+
+If a store's city, state or ZIP changes, its AI research is switched off and groups still marked *not contacted* are removed.
+
+## Adult groups and outreach
+The same job also searches for adult groups near each store (hobby clubs, employers, colleges, social clubs, community organisations), with why each fits, how to approach it and a draft message. It **needs web search** on the OpenAI account. A group is saved only when a web page names it; business directories, video sites and pages more than two years old do not count. The one exception: when a government or college page refuses the app, the group is kept and marked **Check source by hand** until someone reviews it. `OPENAI_GROUP_MODEL` can give this search a stronger model. Only organisations are collected, never people's names or contact details. In Settings, each group is checked, marked reviewed and then tracked as *contacted*, *replied*, *booked* or *not a fit*, with notes and results by type of group. Only reviewed groups are used in answers, plans and drafts. Nothing is sent by the app.
+
+## Adult events
+A request for an adult audience ("plan an adult birthday party", "team building event") gets adult rules: evening times, adult activities and pricing, no school calendar, no alcohol unless store policy and licensing are confirmed.
 
 ## Scheduled job: local research (Hostinger cron)
 The web app never does the slow AI research itself (shared hosting has no always-on workers, and processes stop on restart). Adding a store or clicking **Research now** only marks it *pending*; `scripts/runResearch.js` does the work. In hPanel > Advanced > Cron Jobs add a custom job, **every 5 minutes**:

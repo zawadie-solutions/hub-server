@@ -1,7 +1,6 @@
 // Client history: everything a person has heard from one client, across the
 // client meetings THEY attended. Pure helpers here; the AI summary call is in
 // clientSummary() below.
-const OpenAI = require('openai');
 const env = require('../config/env');
 const { clientKeys } = require('./meetingKind');
 
@@ -80,11 +79,9 @@ function normalizeSummary(raw) {
   };
 }
 
-let openai = null;
 
 async function clientSummary(key, meetings) {
-  openai = openai || new OpenAI({ apiKey: env.OPENAI_API_KEY });
-  const response = await openai.chat.completions.create({
+  const response = await require('./aiClient').openai().chat.completions.create({
     model: 'gpt-4o',
     temperature: 0.2,
     response_format: { type: 'json_object' },

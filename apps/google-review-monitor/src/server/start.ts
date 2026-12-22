@@ -6,6 +6,7 @@ import { ApifyChecker } from "../google/apifyChecker";
 import { DataForSeoChecker } from "../google/dataForSeoChecker";
 import { PlacesChecker } from "../google/placesChecker";
 import { logger } from "../logger";
+import { sendLeftoverRemovals } from "../notify/service";
 import { applyStored, describeChanges, parseSettings, settings, SOURCE_LABELS, SOURCES } from "../settings";
 import { buildChecker, buildNotifier, sourceConfigured } from "../wiring";
 import { type ConfigStore, createApp, type MonthRunnerOpts } from "./app";
@@ -101,6 +102,13 @@ export async function buildDashboard(repo: ReviewRepo, hub?: Parameters<typeof c
   if (cleared) {
     logger.warn({ cleared }, "cleared runs left marked as running by a previous shutdown");
     await repo.addAudit({ actor: "system", action: "system.interrupted", summary: `App started and released ${cleared} check${cleared === 1 ? "" : "s"} that a restart had interrupted` });
+  }
+  // Removals found before a crash or restart but never alerted go out now, not at the next check.
+  try {
+    const notifier = buildNotifier();
+    void sendLeftoverRemovals(repo, notifier, { stopCheckingAfterNotify: !config.keepCheckingRemoved });
+  } catch {
+    // No Slack or email set up: nothing can be sent.
   }
   return createApp({
     repo,

@@ -9,8 +9,20 @@ const SUPPORTED = ['.txt', '.md', '.docx', '.pdf'];
 /**
  * Extracts plain text from an uploaded file (multer memory-storage file object).
  */
+// A PDF starts with "%PDF-"; a .docx is a ZIP archive ("PK\x03\x04"). Checked so a
+// renamed file (an .exe called notes.pdf) is refused before any parser touches it.
+function documentSignatureOk(ext, buffer) {
+  const b = buffer || Buffer.alloc(0);
+  if (ext === '.pdf') return b.length > 5 && b.subarray(0, 5).toString('latin1') === '%PDF-';
+  if (ext === '.docx') return b.length > 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04;
+  return true;
+}
+
 async function extractText(file) {
   const ext = path.extname(file.originalname || '').toLowerCase();
+  if (!documentSignatureOk(ext, file.buffer)) {
+    throw new Error(`That file isn't a real ${ext.slice(1).toUpperCase()} file`);
+  }
 
   if (ext === '.docx') {
     const result = await mammoth.extractRawText({ buffer: file.buffer });
@@ -60,4 +72,4 @@ function imageOf({ originalname, buffer }) {
 // Everything the work check accepts: documents and images.
 const WORK_SUPPORTED = [...SUPPORTED, ...Object.keys(IMAGE_TYPES)];
 
-module.exports = { extractText, SUPPORTED, imageOf, isImageName, sniffImage, WORK_SUPPORTED };
+module.exports = { extractText, documentSignatureOk, SUPPORTED, imageOf, isImageName, sniffImage, WORK_SUPPORTED };

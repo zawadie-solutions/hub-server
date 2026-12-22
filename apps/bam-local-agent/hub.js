@@ -5,6 +5,7 @@
 import cron from 'node-cron';
 import fs from 'node:fs';
 import dotenv from 'dotenv';
+import { controls, context } from '../../lib/ai/index.js';
 
 // This app's database and model settings, taken from its own .env (next to this file) when the hub's .env doesn't set
 // them. Locally that lets the hub run this app with the same settings as `npm start` here; on Hostinger, where only the
@@ -16,9 +17,6 @@ function loadOwnSettings() {
   if (!fs.existsSync(file)) return;
   const own = dotenv.parse(fs.readFileSync(file));
   for (const key of OWN_SETTINGS) if (!process.env[key] && own[key]) process.env[key] = own[key];
-  // The hub's OPENAI_API_KEY belongs to the hub and its other apps, so this app's own key goes in under its own name
-  // (read first by src/config/openai.js) instead of replacing it.
-  if (!process.env.BAM_OPENAI_API_KEY && own.OPENAI_API_KEY) process.env.BAM_OPENAI_API_KEY = own.OPENAI_API_KEY;
 }
 
 export async function createSolution() {
@@ -34,7 +32,12 @@ export async function createSolution() {
   // next to the app, which only exists when run standalone) and NODE_ENV=production there means
   // kickWorkerIfLocal() (dev-only immediate run) never fires either — so without this, a queued
   // store just sits on "pending" forever.
-  const run = () => processQueue().catch((err) => console.error('[bam-local-agent] research worker failed:', err.message));
+  // Not while an admin has suspended this solution (kill switch); attributed in the AI audit log as scheduled work.
+  const run = () => {
+    if (controls.isSuspended('bam-local-agent')) return Promise.resolve();
+    return context.run({ solution: 'bam-local-agent', user: 'scheduled research' }, () => processQueue())
+      .catch((err) => console.error('[bam-local-agent] research worker failed:', err.message));
+  };
   cron.schedule('*/5 * * * *', run);
   run(); // also pick up anything already queued (e.g. from before a restart) without waiting up to 5 minutes
 

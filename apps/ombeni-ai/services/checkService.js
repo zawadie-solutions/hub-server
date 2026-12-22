@@ -1,12 +1,10 @@
 // The OpenAI calls behind "Explain it back" and "Check my work" (see checks.js).
-const OpenAI = require('openai');
 const env = require('../config/env');
 const { explainPrompt, normalizeExplain, workPrompt, normalizeWork } = require('./checks');
 
 const MODEL = 'gpt-4o';
 
-let openai = null;
-const client = () => (openai = openai || new OpenAI({ apiKey: env.OPENAI_API_KEY }));
+const client = () => require('./aiClient').openai();
 
 // image: { buffer, mimetype } sent alongside the prompt, for the model to look at.
 async function askJson(prompt, image = null) {

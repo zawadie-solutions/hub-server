@@ -4,7 +4,8 @@ import { generateEmbedding, getStoreProfile, insertChunk } from '../services/rag
 import { generateLocalizedResult } from '../services/assistantService.js';
 import { createJob, updateJob, getJob } from '../services/jobService.js';
 import { listStores, storeExists, createStore, updateStore, deleteStore } from '../services/storeService.js';
-import { queueResearch, queueStaleResearch, effectiveStatus, workerActive, kickWorkerIfLocal, AUTO_SOURCE } from '../services/localResearchService.js';
+import { queueResearch, queueStaleResearch, effectiveStatus, workerActive, kickWorkerIfLocal, AUTO_SOURCE, archiveChunk, archiveResearch, researchIntervalDays } from '../services/localResearchService.js';
+import { listGroups, updateGroup } from '../services/groupService.js';
 import { withTimeout, MAX_OPERATION_MS } from '../utils/timeout.js';
 import { planMode, previousInput, resultOutput } from './askController.js';
 
@@ -31,19 +32,29 @@ export async function getOverview(req, res, next) {
     const [chunks] = await pool.execute(
       'SELECT id, location_id, chunk_type, content, metadata, created_at FROM knowledge_chunks WHERE location_id IS NOT NULL AND is_active = 1 ORDER BY id'
     );
+    // Earlier research that was replaced or dropped, newest first, kept so changes can be compared.
+    const [archived] = await pool.execute(
+      "SELECT id, location_id, chunk_type, content, metadata FROM knowledge_chunks WHERE location_id IS NOT NULL AND is_active = 0 AND JSON_EXTRACT(metadata, '$.archived_at') IS NOT NULL ORDER BY id DESC LIMIT 500"
+    );
+    const historyFor = (id) => archived.filter((c) => c.location_id === id).slice(0, 40)
+      .map((c) => ({ id: c.id, chunk_type: c.chunk_type, content: c.content, archived_at: parseJson(c.metadata)?.archived_at ?? null }));
+    const groups = await listGroups();
     const chunksFor = (id) => chunks.filter((c) => c.location_id === id).map(({ metadata, ...c }) => {
       const m = parseJson(metadata) ?? {};
       const auto = m.source === AUTO_SOURCE;
-      return { ...c, auto, ...(auto && { web: !!m.web, sources: Array.isArray(m.sources) ? m.sources.slice(0, 8) : [] }), reviewed_by: m.reviewed_by ?? null, reviewed_at: m.reviewed_at ?? null };
+      return { ...c, auto, ...(auto && { web: !!m.web, sources: Array.isArray(m.sources) ? m.sources.slice(0, 8) : [] }), reviewed_by: m.reviewed_by ?? null, reviewed_at: m.reviewed_at ?? null, change: m.change ?? null, replaces: m.replaces ?? null, not_found: !!m.not_found_at };
     });
     res.json({
       database: 'connected',
       activePlaybook: playbooks.find((p) => p.is_active) ?? null,
       playbooks,
+      researchIntervalDays: researchIntervalDays(),
       stores: stores.map((s) => ({
         location_id: s.location_id, name: s.name, address: s.address, city: s.city, state: s.state, zip: s.zip,
         research_status: effectiveStatus(s, active), research_error: s.research_error ?? null, researched_at: s.researched_at ?? null, research_queued_at: s.research_queued_at ?? null,
-        chunks: chunksFor(s.location_id)
+        chunks: chunksFor(s.location_id),
+        history: historyFor(s.location_id),
+        groups: groups.filter((g) => g.location_id === s.location_id)
       }))
     });
   } catch (err) { next(err); }
@@ -155,7 +166,10 @@ export async function addStore(req, res, next) {
 /** Change a store's details. With research: true the AI is also queued to re-research its community (useful when the city, state or ZIP changed). */
 export async function patchStore(req, res, next) {
   try {
+    const [[before]] = await pool.query('SELECT city, state, zip FROM stores WHERE location_id = ?', [req.params.id]);
     const store = await updateStore(req.params.id, req.body);
+    // A store that moved must not keep using what was researched about the old place.
+    if (before && (before.city !== store.city || before.state !== store.state || (before.zip || '') !== store.zip)) await archiveResearch(store.location_id);
     let research_status = null;
     if (req.body?.research === true && (await queueResearch(store.location_id))) { research_status = 'pending'; kickWorkerIfLocal(); }
     res.json({ ok: true, store, research_status });
@@ -179,17 +193,40 @@ export async function reviewKnowledge(req, res, next) {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: 'Bad id.' });
-    const [result] = req.body?.reviewed === false
-      ? await pool.execute("UPDATE knowledge_chunks SET metadata = JSON_REMOVE(metadata, '$.reviewed_by', '$.reviewed_at') WHERE id = ? AND location_id IS NOT NULL", [id])
-      : await pool.execute(
-          "UPDATE knowledge_chunks SET metadata = JSON_SET(COALESCE(metadata, '{}'), '$.reviewed_by', ?, '$.reviewed_at', ?) WHERE id = ? AND location_id IS NOT NULL",
-          [req.hubUser?.email ?? 'admin key', new Date().toISOString(), id]
-        );
-    res.json({ ok: result.affectedRows > 0 });
+    const [[entry]] = await pool.execute('SELECT metadata FROM knowledge_chunks WHERE id = ? AND location_id IS NOT NULL', [id]);
+    if (!entry) return res.json({ ok: false });
+    const replaces = Number(parseJson(entry.metadata)?.replaces) || null;
+    if (req.body?.reviewed === false) {
+      await pool.execute("UPDATE knowledge_chunks SET metadata = JSON_REMOVE(metadata, '$.reviewed_by', '$.reviewed_at') WHERE id = ?", [id]);
+      // The entry this one replaced comes back into use.
+      await pool.execute("UPDATE knowledge_chunks SET is_active = 1, metadata = JSON_REMOVE(metadata, '$.archived_at', '$.replaced_by') WHERE JSON_EXTRACT(metadata, '$.replaced_by') = ?", [id]);
+    } else {
+      await pool.execute(
+        "UPDATE knowledge_chunks SET metadata = JSON_SET(JSON_REMOVE(COALESCE(metadata, '{}'), '$.not_found_at'), '$.reviewed_by', ?, '$.reviewed_at', ?) WHERE id = ?",
+        [req.hubUser?.email ?? 'admin key', new Date().toISOString(), id]
+      );
+      // Approving an updated entry retires the old version (kept in history).
+      if (replaces) await archiveChunk(pool, replaces, { replacedBy: id });
+    }
+    res.json({ ok: true });
   } catch (err) { next(err); }
 }
 
-/** Queue the automatic local research for an existing store. When it runs, earlier auto-researched entries are replaced; hand-entered ones are kept. */
+/** Outreach tracking: mark a group reviewed, record its status, keep notes. */
+export async function patchGroup(req, res, next) {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Bad id.' });
+    const { reviewed, status, notes } = req.body ?? {};
+    await updateGroup(id, { reviewed, status, notes }, req.hubUser?.email ?? 'admin key');
+    res.json({ ok: true });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+}
+
+/** Queue the automatic local research for an existing store. When it runs, new and changed entries wait for review. */
 export async function researchStore(req, res, next) {
   try {
     const store = (await listStores()).find((s) => s.location_id === req.params.id);

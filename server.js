@@ -30,6 +30,7 @@ const session = require('express-session');
 const { createProxyMiddleware, fixRequestBody } = require('http-proxy-middleware');
 
 const SOLUTIONS = require('./solutions');
+const catalog = require('./store/catalog');
 const users = require('./store/users');
 const sessions = require('./store/sessions');
 const { getSessionSecret } = require('./store/secret');
@@ -38,6 +39,10 @@ const { requireLogin, requireAdmin, requireSolutionAccess } = require('./middlew
 // Who manages the BAM Design Checker's guideline is chosen on this hub's admin page.
 const bamManager = require('./apps/bam-design-checker/src/hubAdmin');
 const BAM_CHECKER = 'bam-design-checker';
+const ai = require('./lib/ai');
+const governance = require('./lib/ai/governanceStore');
+const aiRegistry = require('./lib/ai/registry');
+const multer = require('multer');
 
 const SSO_SECRET = getSsoSecret();
 
@@ -76,7 +81,12 @@ app.post('/hooks/:solution/:hook', express.raw({ type: '*/*', limit: '1mb' }), (
   const hooks = Object.prototype.hasOwnProperty.call(publicHooks, req.params.solution) ? publicHooks[req.params.solution] : null;
   const hook = hooks && Object.prototype.hasOwnProperty.call(hooks, req.params.hook) ? hooks[req.params.hook] : null;
   if (typeof hook !== 'function') return res.status(404).send('Not found');
-  Promise.resolve(hook(req, res)).catch(next);
+  // Kill switch: a suspended solution takes no calls from outside services either.
+  if (ai.controls.isSuspended(req.params.solution)) {
+    ai.audit.record({ solution: req.params.solution, event: 'public-hook', decision: 'denied', detail: { hook: req.params.hook, reason: 'suspended' } });
+    return res.status(503).send('Suspended');
+  }
+  ai.context.run({ solution: req.params.solution, user: null }, () => Promise.resolve(hook(req, res)).catch(next));
 });
 
 app.use(express.urlencoded({ extended: false }));
@@ -122,8 +132,8 @@ function nameFromEmail(email) {
 
 function solutionsFor(sessionUser) {
   if (!sessionUser) return [];
-  if (sessionUser.role === 'admin') return SOLUTIONS;
-  return SOLUTIONS.filter((s) => (sessionUser.solutions || []).includes(s.id));
+  if (sessionUser.role === 'admin') return catalog.all();
+  return catalog.all().filter((s) => (sessionUser.solutions || []).includes(s.id));
 }
 
 function safeNext(value) {
@@ -132,7 +142,7 @@ function safeNext(value) {
 
 function toIdList(raw) {
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  return list.filter((id) => SOLUTIONS.some((s) => s.id === id));
+  return list.filter((id) => catalog.get(id));
 }
 
 function inviteUrl(req, token) {
@@ -212,16 +222,46 @@ function timeOfDayGreeting() {
   return 'Good evening';
 }
 
+// Kill switch (Zawadie AI Governance Framework, section 14): a solution an
+// admin has suspended answers with this page instead of running, for
+// everyone, admins included. Its API calls get a JSON error instead.
+function blockIfSuspended(sol) {
+  return (req, res, next) => {
+    if (!ai.controls.isSuspended(sol.id)) return next();
+    ai.audit.record({ solution: sol.id, user: req.session.user?.email, event: 'request', decision: 'denied', detail: { reason: 'suspended' } });
+    const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json') || req.method !== 'GET';
+    if (wantsJson) return res.status(503).json({ success: false, error: `${sol.name} has been suspended by a Zawadie admin.` });
+    res.status(503).render('error', {
+      user: req.session.user || null,
+      code: 503,
+      message: `${sol.name} has been suspended by a Zawadie admin. Contact your admin for details.`,
+    });
+  };
+}
+
+// A solution an admin marked Not Available is closed to employees; admins can
+// still open it to get it ready. (An app on its own subdomain can still be
+// reached there directly: the hub only controls its own pages.)
+function blockIfUnavailable(sol) {
+  return (req, res, next) => {
+    if (catalog.statusOf(sol.id) === 'available' || req.session.user?.role === 'admin') return next();
+    const message = `${sol.name} isn't available yet.`;
+    const wantsJson = req.xhr || (req.headers.accept || '').includes('application/json') || req.method !== 'GET';
+    if (wantsJson) return res.status(503).json({ success: false, error: message });
+    res.status(503).render('error', { user: req.session.user || null, code: 503, message });
+  };
+}
+
 app.get('/', requireLogin, (req, res) => {
-  const mySolutions = solutionsFor(req.session.user);
+  const mySolutions = solutionsFor(req.session.user).map((s) => ({ ...s, suspended: ai.controls.isSuspended(s.id) }));
   res.render('hub', {
     user: req.session.user,
     displayName: nameFromEmail(req.session.user.email),
     greeting: timeOfDayGreeting(),
     solutions: mySolutions,
     categories: [...new Set(mySolutions.map((s) => s.category))],
-    availableCount: mySolutions.filter((s) => s.status === 'available').length,
-    inDevCount: mySolutions.filter((s) => s.status !== 'available').length,
+    availableCount: mySolutions.filter((s) => s.status === 'available' && !s.suspended).length,
+    unavailableCount: mySolutions.filter((s) => s.status !== 'available' || s.suspended).length,
   });
 });
 
@@ -238,11 +278,11 @@ async function currentBamManager() {
   }
 }
 
-async function renderAdmin(req, res, { error = null, notice = null } = {}) {
-  res.status(error ? 400 : 200).render('admin', {
+async function renderAdmin(req, res, { error = null, notice = null, status = 200 } = {}) {
+  res.status(status).render('admin', {
     user: req.session.user,
     employees: await users.all(),
-    solutions: SOLUTIONS,
+    solutions: catalog.all().map((s) => ({ ...s, suspended: ai.controls.isSuspended(s.id) })),
     error,
     notice,
     inviteUrl: (token) => inviteUrl(req, token),
@@ -253,14 +293,15 @@ async function renderAdmin(req, res, { error = null, notice = null } = {}) {
 
 const backToAdmin = (res, notice) => res.redirect('/admin?notice=' + encodeURIComponent(notice));
 
-app.get('/admin', requireLogin, requireAdmin, wrap((req, res) => renderAdmin(req, res, { notice: req.query.notice || null })));
+app.get('/admin', requireLogin, requireAdmin, wrap((req, res) =>
+  renderAdmin(req, res, { error: req.query.error || null, notice: req.query.notice || null })));
 
 app.post('/admin/users', requireLogin, requireAdmin, wrap(async (req, res) => {
   const email = (req.body.email || '').trim().toLowerCase();
   const role = req.body.role === 'admin' ? 'admin' : 'employee';
   const solutionIds = toIdList(req.body.solutions);
 
-  const fail = (error) => renderAdmin(req, res, { error });
+  const fail = (error) => renderAdmin(req, res, { error, status: 400 });
 
   if (!ZAWADIE_EMAIL_RE.test(email)) return fail('Email must end in @zawadie.com.');
   if (await users.findByEmail(email)) return fail(`${email} already has an account.`);
@@ -270,7 +311,7 @@ app.post('/admin/users', requireLogin, requireAdmin, wrap(async (req, res) => {
     role,
     // Admins bypass the per-solution check entirely (see requireSolutionAccess),
     // but store the full list too so the admin table reads consistently.
-    solutions: role === 'admin' ? SOLUTIONS.map((s) => s.id) : solutionIds,
+    solutions: role === 'admin' ? catalog.all().map((s) => s.id) : solutionIds,
   });
   let notice = `Invite created for ${email}. Copy their link below and send it to them.`;
   if (req.body.bamManager && (role === 'admin' || solutionIds.includes(BAM_CHECKER))) {
@@ -328,10 +369,170 @@ app.post('/admin/users/:email/delete', requireLogin, requireAdmin, wrap(async (r
   res.redirect('/admin?notice=' + encodeURIComponent(`${email} was removed.`));
 }));
 
+// ---------------- solutions (admins only) ----------------
+
+const adminRedirect = (res, kind, text) => res.redirect(`/admin?${kind}=${encodeURIComponent(text)}`);
+
+app.post('/admin/solutions', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const added = await catalog.addLink(req.body);
+  if (added.error) return renderAdmin(req, res, { error: added.error, status: 400 });
+  const giveAll = req.body.giveAll === 'yes';
+  if (giveAll) {
+    for (const emp of await users.all()) {
+      if (emp.role !== 'admin') await users.updateSolutions(emp.email, [...new Set([...(emp.solutions || []), added.id])]);
+    }
+  }
+  adminRedirect(res, 'notice', `${added.name} now has a card.${giveAll ? ' Everyone on the team can see it.' : ' Tick it under each person who should see it.'}`);
+}));
+
+app.post('/admin/solutions/:id/status', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const { status } = req.body;
+  if (!(await catalog.setStatus(req.params.id, status))) return adminRedirect(res, 'error', 'That solution or status does not exist.');
+  adminRedirect(res, 'notice', `${catalog.get(req.params.id).name} is now ${status === 'available' ? 'Available' : 'Not Available'}.`);
+}));
+
+app.post('/admin/solutions/:id/edit', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const updated = await catalog.updateLink(req.params.id, req.body);
+  if (updated.error) return renderAdmin(req, res, { error: updated.error, status: 400 });
+  adminRedirect(res, 'notice', `${updated.name} was updated.`);
+}));
+
+app.post('/admin/solutions/:id/remove', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const removed = await catalog.removeLink(req.params.id);
+  if (!removed) return adminRedirect(res, 'error', 'Only cards added here can be removed.');
+  // So a later card with the same name doesn't inherit who could see this one.
+  for (const emp of await users.all()) {
+    if ((emp.solutions || []).includes(removed.id)) await users.updateSolutions(emp.email, emp.solutions.filter((id) => id !== removed.id));
+  }
+  adminRedirect(res, 'notice', `The ${removed.name} card was removed. The app itself is still running at its own address.`);
+}));
+
+// ---------------- AI governance (admins only) ----------------
+// The Zawadie AI Governance Framework in practice: the AI System Register
+// (section 5), each solution's approval record (Appendix A) with its change
+// history (section 12), the kill switch (section 14), the AI audit log
+// (section 13), and the framework document itself. Every route here is
+// admin-only, the document included.
+
+const solutionById = (id) => catalog.get(id);
+const governanceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: governance.MAX_DOCUMENT_BYTES, files: 1 } });
+const govRedirect = (res, kind, text, path = '/admin/ai-governance') => res.redirect(`${path}?${kind}=${encodeURIComponent(text)}`);
+
+app.get('/admin/ai-governance', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const records = await governance.allRecords(catalog.all().map((s) => s.id));
+  const summary = await ai.audit.summary({ days: 30 });
+  const counts = {};
+  for (const row of summary) {
+    counts[row.solution] = counts[row.solution] || {};
+    counts[row.solution][row.decision] = Number(row.count);
+  }
+  res.render('ai-governance', {
+    user: req.session.user,
+    register: catalog.all().map((s) => ({
+      ...s,
+      aiUse: aiRegistry.defaultsFor(s.id).aiUse,
+      usesAI: aiRegistry.usesAI(s.id),
+      record: records[s.id],
+      control: ai.controls.get(s.id),
+      counts: counts[s.id] || {},
+    })),
+    documents: await governance.documentVersions(),
+    events: (await ai.audit.recent({ limit: 300 })).filter((e) => e.decision !== 'allowed').slice(0, 60),
+    retentionDays: ai.audit.RETENTION_DAYS,
+    notice: req.query.notice || null,
+    error: req.query.error || null,
+  });
+}));
+
+app.get('/admin/ai-governance/document', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const doc = await governance.getDocument(req.query.id ? Number(req.query.id) : null);
+  if (!doc) return notFound(req, res);
+  ai.audit.record({ solution: 'hub', user: req.session.user.email, event: 'governance-document-viewed', decision: 'allowed', detail: { id: doc.id } });
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `inline; filename="${doc.filename.replace(/"/g, '')}"`,
+    'Cache-Control': 'no-store, private',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
+  });
+  res.send(doc.content);
+}));
+
+app.post('/admin/ai-governance/document', requireLogin, requireAdmin, (req, res, next) => {
+  governanceUpload.single('file')(req, res, (err) => {
+    if (err) return govRedirect(res, 'error', err.code === 'LIMIT_FILE_SIZE' ? 'That file is over 15 MB.' : 'The upload failed.');
+    next();
+  });
+}, wrap(async (req, res) => {
+  if (!req.file) return govRedirect(res, 'error', 'Choose the PDF to upload.');
+  try {
+    await governance.saveDocument({ filename: req.file.originalname, buffer: req.file.buffer, by: req.session.user.email });
+  } catch (err) {
+    return govRedirect(res, 'error', err.message);
+  }
+  govRedirect(res, 'notice', 'Governance document uploaded. Only admins can open it.');
+}));
+
+app.post('/admin/ai-governance/:id/suspend', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  const reason = (req.body.reason || '').trim();
+  if (!reason) return govRedirect(res, 'error', `Give a reason for suspending ${sol.name}.`);
+  await ai.controls.setSuspended(sol.id, true, { reason, by: req.session.user.email });
+  govRedirect(res, 'notice', `${sol.name} is suspended for everyone.${sol.externalUrl ? ' It is hosted outside the hub, so the hub can only block its link: stop the app where it is hosted too.' : ''}`);
+}));
+
+app.post('/admin/ai-governance/:id/resume', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  const note = (req.body.note || '').trim();
+  // Section 14: reactivation needs documented verification.
+  if (!note) return govRedirect(res, 'error', `Say what was checked before resuming ${sol.name}.`);
+  await ai.controls.setSuspended(sol.id, false, { reason: note, by: req.session.user.email });
+  govRedirect(res, 'notice', `${sol.name} is running again.`);
+}));
+
+app.get('/admin/ai-governance/:id', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  res.render('ai-governance-record', {
+    user: req.session.user,
+    sol,
+    aiUse: aiRegistry.defaultsFor(sol.id).aiUse,
+    fields: aiRegistry.FIELDS,
+    statuses: aiRegistry.STATUSES,
+    record: await governance.getRecord(sol.id),
+    changes: await governance.changes(sol.id),
+    control: ai.controls.get(sol.id),
+    events: await ai.audit.recent({ solution: sol.id, limit: 40 }),
+    notice: req.query.notice || null,
+    error: req.query.error || null,
+  });
+}));
+
+app.post('/admin/ai-governance/:id', requireLogin, requireAdmin, wrap(async (req, res) => {
+  const sol = solutionById(req.params.id);
+  if (!sol) return notFound(req, res);
+  const path = `/admin/ai-governance/${encodeURIComponent(sol.id)}`;
+  try {
+    await governance.saveRecord(sol.id, req.body, { status: req.body.status, changeNote: req.body.changeNote, by: req.session.user.email });
+  } catch (err) {
+    return govRedirect(res, 'error', err.message, path);
+  }
+  govRedirect(res, 'notice', 'Approval record saved as a new version.', path);
+}));
+
 // ---------------- solution proxies ----------------
 
 for (const sol of SOLUTIONS) {
-  if (sol.externalUrl || sol.load) continue; // links straight out / built in; nothing to proxy
+  if (sol.externalUrl) {
+    // Hosted elsewhere: the hub card links straight out, except while the
+    // solution is suspended, when it links here and gets the suspended page.
+    // (The hub can't switch off the outside app itself.)
+    app.get(`/${sol.id}/`, requireSolutionAccess(sol.id), blockIfSuspended(sol), blockIfUnavailable(sol), (req, res) => res.redirect(sol.externalUrl));
+    continue;
+  }
+  if (sol.load) continue; // built in; nothing to proxy
   const prefix = `/${sol.id}`;
 
   app.get(prefix, requireSolutionAccess(sol.id), (req, res) => res.redirect(301, `${prefix}/`));
@@ -339,6 +540,8 @@ for (const sol of SOLUTIONS) {
   app.use(
     prefix,
     requireSolutionAccess(sol.id),
+    blockIfSuspended(sol),
+    blockIfUnavailable(sol),
     createProxyMiddleware({
       target: sol.target,
       changeOrigin: true,
@@ -425,8 +628,18 @@ async function mountBuiltInSolutions() {
         res.status(503).render('error', { user: req.session.user || null, code: 503, message: `${sol.name} isn't available right now.` });
     }
     app.get(prefix, requireSolutionAccess(sol.id), (req, res) => res.redirect(301, `${prefix}/`));
-    app.use(prefix, requireSolutionAccess(sol.id), handOverUser, handler);
+    app.use(prefix, requireSolutionAccess(sol.id), blockIfSuspended(sol), blockIfUnavailable(sol), handOverUser, ai.context.withContext(sol.id), handler);
   }
+}
+
+// Cards added on the admin page link straight to their subdomain. This address
+// is where a suspended one points, so it shows the same pages as the others.
+function openLinkSolution(req, res, next) {
+  const sol = catalog.get(req.params.id);
+  if (!sol?.custom) return next();
+  const gates = [requireSolutionAccess(sol.id), blockIfSuspended(sol), blockIfUnavailable(sol)];
+  const run = (i) => (i < gates.length ? gates[i](req, res, () => run(i + 1)) : res.redirect(sol.externalUrl));
+  run(0);
 }
 
 function notFound(req, res) {
@@ -464,9 +677,15 @@ function serverError(err, req, res, next) {
 }
 
 async function boot() {
-  await users.init(SOLUTIONS.map((s) => s.id));
+  await catalog.init(SOLUTIONS);
+  await users.init(catalog.all().map((s) => s.id));
   await sessions.init();
+  // Before the solutions start, so the kill switch is in force from the first request.
+  await ai.controls.init();
+  await ai.audit.ensureTable();
+  await governance.init();
   await mountBuiltInSolutions();
+  app.get(['/:id', '/:id/'], openLinkSolution);
   app.use(notFound); // last, so it can't shadow the built-in solutions' routes
   app.use(serverError);
   start(DEFAULT_PORT);

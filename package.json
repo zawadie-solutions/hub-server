@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit -p apps/google-review-monitor && tsc --noEmit -p apps/company-research",
     "company-research:import-python": "tsx apps/company-research/scripts/importFromPython.ts",
     "company-research:build-ui": "npm --prefix apps/company-research/frontend install && npm --prefix apps/company-research/frontend run build",
+    "cos:migrate": "node apps/ombeni-ai/agents/chief-of-staff/migrate.js",
     "monitor:migrate": "tsx apps/google-review-monitor/src/cli/migrate.ts",
     "monitor:discover": "tsx apps/google-review-monitor/src/cli/discover.ts",
     "monitor:check-month": "tsx apps/google-review-monitor/src/cli/checkMonth.ts",

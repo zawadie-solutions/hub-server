@@ -35,3 +35,8 @@ test('nothing in a reply can add HTML or script', () => {
     `${anchor('https://example.com/&quot;onmouseover=&quot;alert(1', '&lt;b&gt;x&lt;/b&gt;')})`);
   assert.equal(replyHtml(null), '');
 });
+
+test('**bold** shows as bold, and still can\'t inject HTML', () => {
+  assert.equal(replyHtml('- **Due:** Friday'), '- <strong>Due:</strong> Friday');
+  assert.equal(replyHtml('**<img src=x onerror=alert(1)>**'), '<strong>&lt;img src=x onerror=alert(1)&gt;</strong>');
+});

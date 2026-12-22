@@ -91,12 +91,18 @@ export interface ScrapeOptions {
   secret: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /** SCRAPE_CONCURRENCY: how many review links a month run asks the API for at once. Default 5. */
+  concurrency?: number;
 }
 
 type PageRead = { text: string; finalUrl: string | null } | { failed: string };
 
 export class ScrapeChecker implements ReviewChecker {
   constructor(private opts: ScrapeOptions) {}
+
+  get concurrency(): number {
+    return Math.max(1, this.opts.concurrency ?? 5);
+  }
 
   async checkReview(review: ReviewToCheck): Promise<CheckResult> {
     const read = await this.render(review.googleReviewUrl);

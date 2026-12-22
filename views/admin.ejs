@@ -17,6 +17,8 @@
   <% if (notice) { %><div class="banner banner-success"><%= notice %></div><% } %>
   <% if (error) { %><div class="banner banner-error"><%= error %></div><% } %>
 
+  <%- include('partials/admin-solutions', { solutions: solutions }) %>
+
   <section class="panel">
     <h2 class="panel-title">Invite team member</h2>
     <form method="POST" action="/admin/users" class="form" id="add-form">

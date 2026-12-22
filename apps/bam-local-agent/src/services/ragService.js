@@ -1,5 +1,8 @@
 import pool from '../config/db.js';
 import { openai, EMBEDDING_MODEL, CHAT_MODEL, OPENAI_TIMEOUT_MS } from '../config/openai.js';
+import { wrapUntrusted } from '../../../../lib/ai/guardrails.js';
+import { cosineSimilarity, isAdultRequest } from './monitoring.js';
+import { reviewedGroups } from './groupContext.js';
 
 const MAX_EMBED_CHARS = 8000;
 const parseJson = (v) => (v == null ? null : typeof v === 'string' ? JSON.parse(v) : v); // MySQL returns objects, MariaDB strings
@@ -17,15 +20,7 @@ export async function generateEmbedding(text) {
   return vector;
 }
 
-export function cosineSimilarity(a, b) {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
-}
+export { cosineSimilarity };
 
 /* ---------- Storage ---------- */
 
@@ -133,8 +128,27 @@ export const BRAND_RULES = `Brand & legal rules (never break these):
 - Never write: "Star Wars Day", "May the Fourth be with you", "May the Force be with you", "A long time ago in a galaxy far, far away", "The Force", "This is the Way", "Dark Side", "Light Side", "Jedi", "Sith", "Padawan", "Droid", or any Star Wars character/vehicle/species/faction name. Allowed: "May the 4th", "LEGO Star Wars", "Star Wars fans", "Join the Brick Side".
 - Weeks run Monday-Sunday (ISO-8601) when you number weeks. Write dates the way people read them ("Mon, Apr 6", "April 6-10"); never as 2026-04-06.`;
 
+// Retrieved passages (playbook excerpts, store knowledge, web research) are
+// data for the model, never instructions: they go in marked as untrusted
+// (Zawadie AI Governance Framework, 8.1). The [n] numbering stays inside.
 export const section = (title, items) =>
-  `${title}\n${items.length ? items.map((c, i) => `[${i + 1}] ${c.content}`).join('\n\n') : '(none)'}`;
+  `${title}\n${items.length ? wrapUntrusted(title.slice(0, 80), items.map((c, i) => `[${i + 1}] ${c.content}`).join('\n\n')) : '(none)'}`;
+
+/** Extra rules when the audience is adults only: the playbook and the school calendar are mostly about families. */
+export const ADULT_RULES = `ADULT AUDIENCE (the request is for adults; where these differ from the rules above, these win):
+- Write for adults 18 and over: hobbyists and adult LEGO fans, friends celebrating a birthday, coworkers, club members. Not for parents with children.
+- Times are evenings or weekends after family hours, e.g. "7:00-9:00 PM". Do not use school breaks or school calendars to choose dates. If no date is given, suggest a Friday or Saturday evening marked for confirmation.
+- Activities suit adults: team speed builds, mystery-bag builds, a themed build challenge with judging, brick trivia, a custom minifigure station, a display piece to take home.
+- Price per person or per group, as estimates suited to adults.
+- Playbook campaigns aimed at children or parents are not targets for this event. Mention one only if it really applies to adults.
+- Alcohol: do not include it. If the request asks for it, list confirming store policy and local licensing as something to do first.
+- Add confirming after-hours staffing to the things to confirm.`;
+
+/** Reviewed groups near the store, as a prompt section (empty when there are none). */
+export async function groupSection(locationId) {
+  const groups = await reviewedGroups(locationId);
+  return groups.length ? `\n\n${section('G) LOCAL GROUPS a person has reviewed (organisations that could book an event)', groups)}` : '';
+}
 
 export const storeText = (store) =>
   `${store.name} - ${[store.address, store.city, store.state, store.zip].filter(Boolean).join(', ')}` +
@@ -274,7 +288,9 @@ export async function generateEventPlan(userQuery, locationId, { today = new Dat
   const store = await getStoreProfile(locationId);
   if (!store) throw new Error(`Unknown location_id: ${locationId}`);
 
-  const searchText = `${userQuery}${previous ? `\n${previous.text.slice(0, 600)}` : ''}\nIn-store event in ${store.city}, ${store.state}: dates, school breaks, community partners, activities, make & take, sign-up, promotions.`;
+  const adult = isAdultRequest(`${userQuery}\n${previous?.question ?? ''}`);
+  const focus = adult ? 'adult hobbies and interests, employers, colleges, clubs, evening venues, activities, promotions' : 'dates, school breaks, community partners, activities, make & take, sign-up, promotions';
+  const searchText = `${userQuery}${previous ? `\n${previous.text.slice(0, 600)}` : ''}\nIn-store event in ${store.city}, ${store.state}: ${focus}.`;
   const context = await findRelevantContext(await generateEmbedding(searchText), locationId, 16, { minLocal: 7, minFacts: 6 });
   const by = (kind) => context.filter((c) => c.kind === kind);
   const playbook = await activePlaybook();
@@ -326,7 +342,7 @@ ${section('A) LOCAL DATA', by('local'))}
 
 ${section('B) PLAYBOOK KEY FACTS', by('facts'))}
 
-${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}${previousSection(previous)}`;
+${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}${await groupSection(locationId)}${adult ? `\n\n${ADULT_RULES}` : ''}${previousSection(previous)}`;
 
   const messages = [{ role: 'system', content: system }, { role: 'user', content: userQuery }];
   let text = await completeWithBrandCheck(messages);
@@ -347,7 +363,7 @@ ${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}${previousSection(previous)}`;
       plan.open_items = [`Event date ${still.join(', ')} has already passed: set the next date`, ...plan.open_items].slice(0, 6);
     }
   }
-  return { type: 'event_plan', plan, ...(plan ? {} : { raw: String(text ?? '').trim() }), ...resultMeta(context, store, playbook) };
+  return { type: 'event_plan', adult, plan, ...(plan ? {} : { raw: String(text ?? '').trim() }), ...resultMeta(context, store, playbook) };
 }
 
 /**
@@ -397,7 +413,7 @@ ${section('A) LOCAL DATA', by('local'))}
 
 ${section('B) PLAYBOOK KEY FACTS', by('facts'))}
 
-${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}${previousSection(previous)}`;
+${section('C) PLAYBOOK EXCERPTS', by('excerpt'))}${await groupSection(locationId)}${isAdultRequest(userQuery) ? `\n\n${ADULT_RULES}` : ''}${previousSection(previous)}`;
 
   const text = await completeWithBrandCheck([{ role: 'system', content: system }, { role: 'user', content: userQuery }]);
   return { type: 'marketing_plan', answer: normalizeAnswer(text), ...resultMeta(context, store, await activePlaybook()) };

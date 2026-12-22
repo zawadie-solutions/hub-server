@@ -3,10 +3,32 @@ import type { AsanaSettings, WalkProgress } from "../asana/sync";
 import { SyncCancelled, syncAsana } from "../asana/sync";
 import type { ReviewRepo } from "../db/repo";
 import { notifyPending } from "../notify/service";
-import type { Notifier, ReviewChecker, ReviewRow } from "../types";
-import { checkWithConfirmation, prepareChecker } from "./cycle";
+import type { CheckResult, Notifier, ReviewChecker, ReviewRow } from "../types";
+import { confirmRemoval, prepareChecker, safeCheck } from "./cycle";
 
 const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
+/**
+ * Runs `fn` over `items`, at most `n` at a time, in order. Stops taking new items once `stop`
+ * returns true or one of them throws; the ones already started finish, then the first error is
+ * thrown.
+ */
+export async function inParallel<T>(items: T[], n: number, fn: (item: T) => Promise<void>, stop: () => boolean = () => false): Promise<void> {
+  let next = 0;
+  let failure: { error: unknown } | null = null;
+  const worker = async () => {
+    while (!failure && next < items.length && !stop()) {
+      const item = items[next++];
+      try {
+        await fn(item);
+      } catch (e) {
+        failure ??= { error: e };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, worker));
+  if (failure) throw (failure as { error: unknown }).error;
+}
 
 export interface RunMonthResult {
   tasksScanned: number;
@@ -72,6 +94,8 @@ export interface RunProgress {
   reviewsTotal: number;
   /** While syncing: how far the read of Asana has got. Null before it starts and once checking. */
   sync: WalkProgress | null;
+  /** Set once every review has had its first check: how many possible removals are being checked a second time. */
+  confirming?: number;
 }
 
 /**
@@ -100,7 +124,7 @@ export async function runMonthCheck(opts: {
   onState?: (p: RunProgress) => void;
   /** Keep checking reviews after their removal was notified (KEEP_CHECKING_REMOVED). Default: stop. */
   keepCheckingRemoved?: boolean;
-  /** Polled between reviews; returning true stops the run (without retiring); removals found so far are still notified. */
+  /** Polled between reviews; returning true stops the run (without retiring); removals found so far are still notified (also when the run crashes). */
   isCancelled?: () => boolean;
   /** Check only part of the month (the whole month is still synced from Asana). Default: all of it. */
   select?: RunSelection;
@@ -191,35 +215,87 @@ export async function runMonthCheck(opts: {
   state.sync = null;
   state.reviewsTotal = rows.length;
   state.totalLocations = new Set(rows.map((r) => r.location)).size;
-  for (const [i, row] of rows.entries()) {
-    if (opts.isCancelled?.()) {
-      cancelled = true;
-      break;
-    }
-    if (i > 0 && rows[i - 1].location !== row.location) state.doneLocations.push(rows[i - 1].location);
-    state.location = row.location;
-    state.reviewsDone = i;
-    emit();
-    const result = await checkWithConfirmation({ checker: opts.checker, removalRecheckDelayMs: opts.removalRecheckDelayMs }, row);
+  // Several reviews at once when the source allows it (see ReviewChecker.concurrency). A review
+  // the first check finds removed is not recorded yet: it is set aside and checked again once
+  // every review has had its first check, after a single wait, instead of each one holding up
+  // the run for the whole delay. Whatever stops the run (a cancel, a database error, a checker
+  // that crashes), what was already found is still confirmed and sent below before the error is
+  // passed on.
+  const concurrency = Math.max(1, Math.floor(opts.checker.concurrency ?? 1));
+  if (concurrency > 1) log(`Checking up to ${concurrency} reviews at a time.`);
+  const checker = opts.checker;
+  const record = async (row: ReviewRow, result: CheckResult) => {
     await opts.repo.recordCheck(row, result);
     if (result.status === "REVIEW_REMOVED") removed.push(row);
     if (result.status === "UNKNOWN") unknown++;
-    checked++;
-    if ((i + 1) % 50 === 0) log(`...${i + 1}/${rows.length}`);
-    await sleep(opts.checkDelayMs);
+  };
+  // A location is done once all of its reviews are; locations are marked done in run order.
+  const locations = [...new Set(rows.map((r) => r.location))];
+  const left = new Map<string | null, number>();
+  for (const r of rows) left.set(r.location, (left.get(r.location) ?? 0) + 1);
+  const suspects: ReviewRow[] = [];
+  let lastSuspectAt = 0;
+  let failure: unknown = null;
+  try {
+    await inParallel(
+      rows,
+      concurrency,
+      async (row) => {
+        state.location = row.location;
+        state.reviewsDone = checked;
+        emit();
+        const first = await safeCheck(checker, row);
+        if (first.status === "REVIEW_REMOVED") {
+          suspects.push(row);
+          lastSuspectAt = Date.now();
+        } else await record(row, first);
+        checked++;
+        left.set(row.location, (left.get(row.location) ?? 1) - 1);
+        while (state.doneLocations.length < locations.length && left.get(locations[state.doneLocations.length]) === 0) state.doneLocations.push(locations[state.doneLocations.length]);
+        if (checked % 50 === 0) log(`...${checked}/${rows.length}`);
+        await sleep(opts.checkDelayMs);
+      },
+      () => {
+        if (!cancelled && opts.isCancelled?.()) cancelled = true;
+        return cancelled;
+      },
+    );
+  } catch (e) {
+    failure = e;
   }
 
-  if (cancelled) log(`Cancelled after ${checked} of ${rows.length} reviews.`);
+  if (suspects.length) {
+    state.confirming = suspects.length;
+    state.reviewsDone = checked;
+    emit();
+    log(`Checking ${suspects.length} possible removal(s) a second time...`);
+    await sleep(opts.removalRecheckDelayMs - (Date.now() - lastSuspectAt));
+    try {
+      await inParallel(suspects, concurrency, async (row) => record(row, await confirmRemoval(checker, row)));
+    } catch (e) {
+      failure ??= e;
+    }
+  }
+
+  if (failure) log(`Stopped by an error after ${checked} of ${rows.length} reviews; sending the removals found so far.`);
+  else if (cancelled) log(`Cancelled after ${checked} of ${rows.length} reviews.`);
   else if (opts.retireAfterRun) await opts.repo.setMonitoringActive(touchedIds, false);
 
-  // Removals are sent even when the run was cancelled. The digest covers every removal not yet
-  // notified (also ones left over from a run cut short by a restart) and marks them sent, so the
-  // daily run doesn't alert about them again. A failed send is recorded and retried by the daily run.
+  // Removals are sent even when the run was cancelled or crashed. The digest covers every removal
+  // not yet notified (also ones left unsent by an earlier crash, restart or failed send) and marks
+  // them sent, so nothing is alerted twice. A failed send is recorded and retried by the next run
+  // and when the app starts.
   let notified = false;
-  if (removed.length && opts.notifier) {
-    const sent = await notifyPending(opts.repo, opts.notifier, { stopCheckingAfterNotify: !opts.keepCheckingRemoved });
-    notified = sent.sent > 0;
+  if (opts.notifier) {
+    try {
+      const sent = await notifyPending(opts.repo, opts.notifier, { stopCheckingAfterNotify: !opts.keepCheckingRemoved });
+      notified = sent.sent > 0;
+    } catch (e) {
+      if (!failure) throw e;
+      log(`Could not send the removal alert either: ${(e as Error).message}`);
+    }
   }
+  if (failure) throw failure;
 
   return {
     tasksScanned: sync.tasksScanned,

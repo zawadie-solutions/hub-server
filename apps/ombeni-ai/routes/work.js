@@ -18,7 +18,9 @@ const admins = require('../data/admins');
 const mondayService = require('../services/mondayService');
 const mondayAuth = require('../services/mondayAuth');
 const { askAboutAssignment } = require('../services/openaiService');
+const { aiRateLimit } = require('../services/chatGuard');
 const { mondayUpdateText } = require('../services/statements');
+const manualTasks = require('../services/manualTasks');
 
 const router = express.Router();
 
@@ -90,6 +92,9 @@ router.post('/:id/respond', async (req, res) => {
     if (!assignment) return;
     const response = String(req.body.response || '');
     if (!workActions.isResponse(response)) return res.status(400).json({ success: false, error: 'Unknown response' });
+    if (response === 'not_mine' && manualTasks.isManual(assignment)) {
+      return res.status(400).json({ success: false, error: 'You added this task yourself. Delete it instead.' });
+    }
     res.json({ success: true, data: await workActions.respond(assignment, response, me(req)) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -265,12 +270,55 @@ router.post('/sample', async (req, res) => {
   }
 });
 
-// Only samples can be deleted: real work is given back with "Not mine" instead.
+// ---- Tasks people add themselves ----
+
+const MAX_MANUAL_TASKS = 200;
+
+router.post('/', async (req, res) => {
+  try {
+    const email = me(req);
+    const open = (await workStore.assignmentsForOwner(email)).filter(a => manualTasks.isManual(a) && a.status !== 'done');
+    if (open.length >= MAX_MANUAL_TASKS) {
+      return res.status(400).json({ success: false, error: `You have ${MAX_MANUAL_TASKS} open tasks you added. Mark some done first.` });
+    }
+    let task;
+    try {
+      task = manualTasks.newManualTask(req.body, { email, name: myName(req) });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    res.json({ success: true, data: await workStore.saveAssignment(task) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Editing changes what "done" means, so earlier checks against the old
+// version are cleared.
+router.put('/:id', async (req, res) => {
+  try {
+    const assignment = await ownAssignment(req, res);
+    if (!assignment) return;
+    if (!manualTasks.isManual(assignment)) return res.status(400).json({ success: false, error: 'Only tasks you added yourself can be edited.' });
+    let fields;
+    try {
+      fields = manualTasks.taskFields(req.body);
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    res.json({ success: true, data: await workStore.saveAssignment({ ...assignment, ...fields, explained: null, checks: [] }) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Samples and tasks people added themselves can be deleted. Work from a
+// meeting is given back with "Not mine" instead.
 router.delete('/:id', async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;
-    if (!assignment.sample) return res.status(400).json({ success: false, error: 'Only samples can be deleted. Use "Not mine" to give real work back.' });
+    if (!assignment.sample && !manualTasks.isManual(assignment)) return res.status(400).json({ success: false, error: 'Only samples and tasks you added can be deleted. Use "Not mine" to give meeting work back.' });
     await workStore.deleteAssignment(assignment.id);
     res.json({ success: true, data: null });
   } catch (err) {
@@ -285,7 +333,7 @@ const AI_UNAVAILABLE = 'Ombeni couldn\'t check this just now. Try again in a min
 // Explain it back: the person says in their own words what they'll deliver,
 // and Ombeni points out anything missed or different from what was asked.
 // When nothing is, that counts as "Got it".
-router.post('/:id/explain', async (req, res) => {
+router.post('/:id/explain', aiRateLimit, async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;
@@ -308,7 +356,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 
 // Check my work: a draft (file or pasted text) or a description of what they
 // did, checked against every requirement before it's delivered. Only the
 // result is kept, never the work itself.
-router.post('/:id/check', upload.single('file'), async (req, res) => {
+router.post('/:id/check', aiRateLimit, upload.single('file'), async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;
@@ -340,7 +388,7 @@ router.post('/:id/check', upload.single('file'), async (req, res) => {
   }
 });
 
-router.post('/:id/ask', async (req, res) => {
+router.post('/:id/ask', aiRateLimit, async (req, res) => {
   try {
     const assignment = await ownAssignment(req, res);
     if (!assignment) return;

@@ -118,7 +118,7 @@ router.get('/:key', async (req, res) => {
   }
 });
 
-router.post('/:key/summary', async (req, res) => {
+router.post('/:key/summary', require('../services/chatGuard').aiRateLimit, async (req, res) => {
   try {
     const key = String(req.params.key).toLowerCase();
     const meetings = await myClientMeetings(me(req), key);
