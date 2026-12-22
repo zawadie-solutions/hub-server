@@ -23,7 +23,7 @@ if (!env.IN_HUB) {
 
 app.use(express.json());
 
-// This app's per-user state (who's signed in here, Google Calendar tokens) lives on
+// This app's per-user state (who's signed in here; Google tokens only when there's no token key) lives on
 // req.appSession. Inside the hub, req.session is the HUB's own session (express-session would
 // simply reuse it), so the state is kept in its own corner of it and can never overwrite the
 // hub's identity. Standalone it's this app's own session, as before.

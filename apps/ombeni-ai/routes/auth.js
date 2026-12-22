@@ -3,7 +3,7 @@ const router = express.Router();
 
 const authService = require('../services/authService');
 const admins = require('../data/admins');
-const people = require('../data/people');
+const googleConnection = require('../services/googleConnection');
 const mondayAuth = require('../services/mondayAuth');
 
 router.get('/google', (req, res) => {
@@ -29,10 +29,10 @@ router.get('/google/callback', async (req, res) => {
       return res.status(403).send(`You're signed in to the Zawadie Hub as ${signedInEmail}, so connect that same Google account (you chose ${user.email}).`);
     }
     req.appSession.user = { ...req.appSession.user, ...user, email: signedInEmail || user.email };
-    req.appSession.googleTokens = googleTokens; // server-side only, used for Calendar API calls
-    // Kept (encrypted) so Ombeni can prepare your morning message and meeting
-    // notes while you're not signed in. You can disconnect in Settings.
-    await people.saveGoogle(req.appSession.user.email, googleTokens, user.name);
+    // Server-side only. Kept (encrypted) for Calendar and Gmail drafts, and so
+    // Ombeni can prepare your morning message and meeting notes while you're
+    // not signed in. You can disconnect in Settings.
+    await googleConnection.remember(req, googleTokens, user.name);
     // Back to this app's home, wherever it's mounted ("/" standalone,
     // "/ombeni-ai/" inside the hub).
     res.redirect(req.baseUrl.replace(/\/auth$/, '') + '/');
@@ -85,15 +85,12 @@ router.get('/me', async (req, res) => {
   try {
     // A connection stored earlier (on another device, or before the session
     // expired) counts too.
-    if (user && !req.appSession.googleTokens) {
-      const stored = people.googleTokens(await people.get(user.email));
-      if (stored) req.appSession.googleTokens = stored;
-    }
+    const tokens = user ? await googleConnection.googleTokensFor(req) : null;
     res.json({
       success: true,
       data: {
         googleConfigured: authService.isConfigured(),
-        calendarConnected: Boolean(req.appSession.googleTokens),
+        calendarConnected: Boolean(tokens),
         user,
         isAdmin: Boolean(user) && await admins.isAdmin(user.email)
       }
