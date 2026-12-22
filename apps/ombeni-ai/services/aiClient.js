@@ -22,4 +22,10 @@ function openai() {
   return client;
 }
 
-module.exports = { openai };
+// A separately guarded client for another agent in this app: the same kill
+// switch, checks and audit log, protecting that agent's own instructions.
+function createGuardedClient(protect) {
+  return guardClient(new OpenAI({ apiKey: env.OPENAI_API_KEY }), 'ombeni-ai', { policy: true, protect });
+}
+
+module.exports = { openai, createGuardedClient };

@@ -79,6 +79,15 @@ const env = {
 // Must match the Redirect URL set on the Monday app exactly.
 env.MONDAY_REDIRECT_URI = env.MONDAY_REDIRECT_URI || `${env.APP_URL.endsWith('/') ? env.APP_URL : `${env.APP_URL}/`}auth/monday/callback`;
 
+// The Chief-of-Staff agent (agents/chief-of-staff): off unless switched on.
+env.chiefOfStaff = {
+  enabled: readOwn('CHIEF_OF_STAFF').toLowerCase() === 'on',
+  owners: readOwn('CHIEF_OF_STAFF_OWNERS').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
+  requireAdmin: readOwn('CHIEF_OF_STAFF_REQUIRE_ADMIN').toLowerCase() !== 'false',
+  timeZone: readOwn('CHIEF_OF_STAFF_TIMEZONE') || 'UTC',
+  staleAfterDays: Number(readOwn('CHIEF_OF_STAFF_STALE_DAYS')) || 7,
+  model: readOwn('CHIEF_OF_STAFF_MODEL') || 'gpt-4o'
+};
 env.isOpenAIConfigured = Boolean(env.OPENAI_API_KEY);
 env.isSlackConfigured = Boolean(env.SLACK_BOT_TOKEN && env.SLACK_CHANNEL);
 env.isSlackDmConfigured = Boolean(env.SLACK_BOT_TOKEN);

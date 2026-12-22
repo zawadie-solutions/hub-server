@@ -21,6 +21,10 @@ if (!env.IN_HUB) {
   });
 }
 
+// Chief-of-Staff, a separate admin-only agent (agents/chief-of-staff). It takes
+// its identity only from the hub and checks its own permissions. Off unless OMBENI_CHIEF_OF_STAFF=on.
+const { chiefOfStaffRouter } = require('./agents/chief-of-staff');
+
 app.use(express.json());
 
 // This app's per-user state (who's signed in here; Google tokens only when there's no token key) lives on
@@ -67,6 +71,7 @@ app.use((req, res, next) => {
   next();
 });
 
+app.use('/chief-of-staff', chiefOfStaffRouter());
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.use('/auth', require('./routes/auth'));
