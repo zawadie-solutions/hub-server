@@ -20,6 +20,7 @@ function mergeAnswers(rules, answers) {
       outcome: known ? a.outcome : "cant_tell",
       seen: known ? text(a.seen, 1000) : "The AI did not answer for this rule.",
       fix: known ? text(a.fix, 1000) : "Check this rule by eye.",
+      ...(known ? {} : { unanswered: true }),
     };
   });
 }

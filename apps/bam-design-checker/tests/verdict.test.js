@@ -17,7 +17,9 @@ describe('verdict', () => {
   });
   it('is partial on a warning or when the AI cannot tell', () => {
     expect(verdictOf([r('warning')])).toBe('partial');
-    expect(verdictOf([r('cant_tell')])).toBe('partial');
+    expect(verdictOf([r('passed'), r('cant_tell')])).toBe('aligned');
+    // A rule the AI skipped was never looked at, so it still holds the result back.
+    expect(verdictOf([{ ...r('cant_tell'), unanswered: true }])).toBe('partial');
   });
   it('is aligned when everything passes or does not apply', () => {
     expect(verdictOf([r('passed'), r('not_applicable')])).toBe('aligned');

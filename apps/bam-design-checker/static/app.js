@@ -139,18 +139,18 @@ async function newCheck(current) {
 /* ---------- result and peer review ---------- */
 
 /** Only a failed required rule is a fix; a failed advisory rule is a warning. */
-const bucket = (r) => (r.outcome === "fail" ? (r.required ? "fix" : "warning") : r.outcome === "cant_tell" ? "warning" : r.outcome);
+const bucket = (r) => (r.outcome === "fail" ? (r.required ? "fix" : "warning") : r.outcome === "cant_tell" ? "look" : r.outcome);
 
 function counts(results) {
   const n = (kind) => results.filter((r) => bucket(r) === kind).length;
-  return [["fix", "fixes", n("fix")], ["warning", "warnings", n("warning")], ["passed", "passed", n("passed")]]
+  return [["fix", "fixes", n("fix")], ["warning", "warnings", n("warning")], ["to check by eye", "to check by eye", n("look")], ["passed", "passed", n("passed")]]
     .map(([one, many, count]) => `${count} ${count === 1 ? one : many}`).join(", ");
 }
 
 function summaryText(check) {
   const lines = [`BAM Design Checker: ${VERDICTS[check.verdict][0]}`, `${check.fileName} · ${check.format} · ${check.width}×${check.height}`,
     `Checked by ${name(check.by)} on ${day(check.createdAt)} against rules version ${check.rulesVersion}`, counts(check.results)];
-  for (const [title, kind] of [["Fix before publishing", "fix"], ["Warnings", "warning"]]) {
+  for (const [title, kind] of [["Fix before publishing", "fix"], ["Warnings", "warning"], ["Check by eye", "look"]]) {
     const found = check.results.filter((r) => bucket(r) === kind);
     if (found.length) lines.push("", title, ...found.map((r) => `- [${r.area}] ${r.text}\n  Seen: ${r.seen}\n  How to fix: ${r.fix}`));
   }
@@ -168,7 +168,7 @@ function groups(results) {
   const pick = (kind) => results.filter((r) => bucket(r) === kind);
   const open = (title, list) => list.length ? el("section", { class: "group" }, el("h2", {}, `${title} (${list.length})`), el("div", { class: "stack" }, list.map(finding))) : null;
   const closed = (title, list) => list.length ? el("details", { class: "group" }, el("summary", {}, `${title} (${list.length})`), el("div", { class: "stack" }, list.map(finding))) : null;
-  return [open("Fix before publishing", pick("fix")), open("Warnings", pick("warning")), closed("Passed", pick("passed")), closed("Does not apply", pick("not_applicable"))];
+  return [open("Fix before publishing", pick("fix")), open("Warnings", pick("warning")), open("Check by eye", pick("look")), closed("Passed", pick("passed")), closed("Does not apply", pick("not_applicable"))];
 }
 
 async function checkDetail(current, id) {
