@@ -177,6 +177,11 @@ async function initAuth() {
   document.querySelectorAll('[data-admin-only]').forEach(el => { el.hidden = !state.isAdmin; });
   document.getElementById('calendarConnectBanner').hidden = state.calendarConnected || !me.data.googleConfigured;
   showApp();
+  // A link only: the server checks permission on every Chief-of-Staff request.
+  fetch('chief-of-staff/access')
+    .then(r => (r.ok ? r.json() : null))
+    .then(r => { document.getElementById('chiefOfStaffNav').hidden = !r?.data?.allowed; })
+    .catch(() => {});
   return true;
 }
 
