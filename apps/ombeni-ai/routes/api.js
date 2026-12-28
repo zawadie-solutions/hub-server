@@ -9,7 +9,7 @@ const knowledgeStore = require('../data/knowledgeStore');
 const systemInstructions = require('../data/systemInstructions');
 const admins = require('../data/admins');
 const mondayAuth = require('../services/mondayAuth');
-const people = require('../data/people');
+const { googleTokensFor } = require('../services/googleConnection');
 const myMonday = require('../services/myMonday');
 const { processMeetingAnalysis, handleChat, writeRecapEmail } = require('../services/openaiService');
 const gmailService = require('../services/gmailService');
@@ -82,19 +82,6 @@ async function requireAdmin(req, res, next) {
 function isAuthorized(req, meeting) {
   if (!hasIdentitySource()) return true;
   return store.isAuthorizedForMeeting(meeting, currentEmail(req));
-}
-
-// The person's Google connection: the one Ombeni stored (always the latest,
-// e.g. after they allowed Gmail drafts in another tab or browser), falling
-// back to this sign-in's own. Also kept on the session, for the next request.
-async function googleTokensFor(req) {
-  const email = currentEmail(req);
-  const stored = email ? people.googleTokens(await people.get(email)) : null;
-  if (stored) {
-    req.appSession.googleTokens = stored;
-    return stored;
-  }
-  return req.appSession.googleTokens || null;
 }
 
 // --- Meetings --------------------------------------------------------------
