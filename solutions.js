@@ -96,4 +96,14 @@ module.exports = [
     externalUrl: 'https://bam-comments-review.vercel.app/',
     icon: 'chat',
   },
+  {
+    id: 'bam-google-review-monitor',
+    name: 'BAM Google Review Monitor',
+    category: 'Operations',
+    description: 'Monitors Google reviews for BAM locations and tracks review disputes, with its own team sign-in.',
+    status: 'available',
+    // Hosted separately on Vercel, so the hub just links out to it.
+    externalUrl: 'https://bam-google-review-monitor.vercel.app/',
+    icon: 'star',
+  },
 ];
