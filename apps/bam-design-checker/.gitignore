@@ -1,0 +1,4 @@
+# The repository is public: no BAM brand material in Git.
+*.pdf
+private/
+.env
